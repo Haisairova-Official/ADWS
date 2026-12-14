@@ -26,7 +26,9 @@ class Manager:
         self.data=model.load(path,directory,old_positions)
         if not preferences.path().exists() and self.data.get('default_monitor','primary') != 'primary':
             preferences.save(self.data['default_monitor'])
-        self.data['default_monitor']=preferences.load()['default_monitor']
+        saved = preferences.load()
+        self.data['default_monitor'] = saved['default_monitor']
+        self.desktop_mode = preferences.mode(saved)
         preferences.path().parent.mkdir(parents=True,exist_ok=True)
         self.preference_watch=Gio.File.new_for_path(str(preferences.path().parent)).monitor_directory(Gio.FileMonitorFlags.WATCH_MOVES,None)
         self.preference_watch.connect('changed',self.preference_changed)
@@ -94,13 +96,34 @@ class Manager:
     def preference_changed(self, watcher, file, other, event):
         if self.closed or not any(f and f.get_path()==str(preferences.path()) for f in (file,other)):
             return
-        requested=preferences.load()['default_monitor']
-        if requested==self.data.get('default_monitor'):return
-        self.data['default_monitor']=requested
-        self.save();self.render()
-        widgets=getattr(self.application,'widget_manager',None)
-        if widgets:
-            for controller in list(widgets.controllers):controller.render()
+        self.apply_preferences()
+
+    def apply_preferences(self):
+        saved = preferences.load()
+        mode = preferences.mode(saved)
+        mode_changed = mode != self.desktop_mode
+        was_enabled = self.desktop_mode != 'icons'
+        monitor_changed = saved['default_monitor'] != self.data.get('default_monitor')
+        if not mode_changed and not monitor_changed:
+            return
+        self.desktop_mode = mode
+        if monitor_changed:
+            self.data['default_monitor'] = saved['default_monitor']
+            self.save()
+            widgets = getattr(self.application, 'widget_manager', None)
+            if widgets:
+                for controller in list(widgets.controllers):
+                    controller.render()
+        callback = getattr(self.application, 'desktop_preferences_changed', None)
+        if callback:
+            callback(mode_changed)
+        self.render()
+        if was_enabled != (mode != 'icons'):
+            self.watch()
+            if mode == 'icons':
+                self.cache.clear()
+            else:
+                self.refresh()
 
     def save(self):
         model.validate(self.data)
@@ -112,6 +135,7 @@ class Manager:
     def watch(self):
         for watcher in self.watchers: watcher.cancel()
         self.watchers=[]
+        if self.desktop_mode == 'icons': return
         directories={Path(row['directory']) for row in self.data['groups']}
         watched=set()
         for directory in directories:
@@ -135,7 +159,7 @@ class Manager:
 
     def refresh(self):
         self.pending=0
-        if self.closed:return False
+        if self.closed or self.desktop_mode == 'icons':return False
         if self.loading:self.again=True;return False
         self.loading=True
         directories = {}
@@ -157,6 +181,9 @@ class Manager:
     def loaded(self,future):
         if self.closed:return False
         self.loading=False
+        if self.desktop_mode == 'icons':
+            self.again=False
+            return False
         try:self.cache=future.result()
         except Exception as error:LOG.warning('Folder scan failed: %s',error)
         self.render();self.save();self.watch()
@@ -202,7 +229,14 @@ class Manager:
         screen.set_active_id(candidate['monitor'] if candidate['monitor'] in ('primary','all') else 'screen')
         field(layout,'显示范围',screen)
         fields={};grid=Gtk.Grid(column_spacing=16,row_spacing=10);layout.pack_start(grid,False,False,0)
-        for index,(label,key,lo,hi) in enumerate([('网格列数','columns',1,16),('图标大小','icon_size',24,96),('宽度','width',220,2400),('高度','height',160,2000)]):
+        columns = Gtk.ComboBoxText()
+        columns.append('0', tr('自动'))
+        for number in range(1, model.MAX_COLUMNS + 1):
+            columns.append(str(number), str(number))
+        columns.set_active_id(str(candidate['columns']))
+        grid.attach(Gtk.Label(label=tr('网格列数'),xalign=0),0,0,1,1)
+        grid.attach(columns,1,0,1,1)
+        for index,(label,key,lo,hi) in enumerate([('图标大小','icon_size',24,96),('宽度','width',220,2400),('高度','height',160,2000)], start=1):
             spin=Gtk.SpinButton.new_with_range(lo,hi,1);spin.set_value(candidate[key]);spin.set_width_chars(4);spin.set_hexpand(True)
             fields[key]=spin;col=(index%2)*2;line=index//2
             grid.attach(Gtk.Label(label=tr(label),xalign=0),col,line,1,1);grid.attach(spin,col+1,line,1,1)
@@ -234,11 +268,17 @@ class Manager:
         dialog.show_all();name.grab_focus()
         if dialog.run()==Gtk.ResponseType.OK:
             candidate.update(name=name.get_text().strip() or tr('图标组'),directory=folder.get_filename() or candidate['directory'],monitor=('all' if screen.get_active_id()=='all' else 'primary' if screen.get_active_id()=='primary' and is_primary else window.monitor_key))
+            folder_changed = new or candidate['directory'] != row['directory']
+            if not folder_changed:
+                candidate['cells'] = row['cells']
+            model.set_columns(candidate, int(columns.get_active_id()))
             for key,spin in fields.items():candidate[key]=spin.get_value_as_int()
             candidate.update(material=material.get_active_id(),background_color=color.get_rgba().to_string() if use_color.get_active() else '',background_image=(image.get_filename() or '') if use_image.get_active() else '',image_fit=fit.get_active_id(),opacity=opacity.get_value()/100)
             if new:self.data['groups'].append(candidate)
             else:row.clear();row.update(candidate)
-            self.save();self.watch();self.refresh()
+            self.save();self.render()
+            if folder_changed:
+                self.watch();self.refresh()
         dialog.destroy()
 
     def settings_dialog(self,window,title):
@@ -296,13 +336,13 @@ class Layer:
         self.fixed.connect('drag-data-received',self.drop)
         window.area.drag_dest_set(Gtk.DestDefaults.ALL,[Gtk.TargetEntry.new(TARGET,Gtk.TargetFlags.SAME_APP,0)],Gdk.DragAction.MOVE)
         window.area.connect('drag-data-received',self.drop)
-        self.fixed.connect('size-allocate',lambda *_:self.place())
+        self.fixed.connect_after('size-allocate',lambda *_:self.place())
         self.fixed.connect('destroy',self.destroyed)
         manager.layers.append(self);self.rebuild()
 
     def rows(self):
         views=self.manager.application.views
-        if not views:return []
+        if not views or self.manager.desktop_mode == 'icons':return []
         display=Gdk.Display.get_default()
         primary=preferences.choose(views,display.get_primary_monitor() if display else None)
         keys={v.monitor_key for v in views}
@@ -319,14 +359,19 @@ class Layer:
 
     def place(self):
         w,h=self.window.area.get_allocated_width(),self.window.area.get_allocated_height()
+        rectangles = []
         for card in self.cards:
-            x,y,cw,ch=model.geometry(card.row,w,h)
+            x,y,cw,ch = model.geometry(card.row,w,h)
             card.set_size_request(cw,ch);self.fixed.move(card,x,y)
+            # GTK can allocate more than the requested size for a themed card.
+            rectangles.append((x, y, max(cw, card.get_allocated_width()),
+                                      max(ch, card.get_allocated_height())))
+        if hasattr(self.window, 'set_group_rectangles'):
+            self.window.set_group_rectangles(tuple(rectangles))
         surface=self.fixed.get_window()
         if surface and surface not in (self.window.get_window(),self.window.area.get_window()):
             region=cairo.Region()
-            for card in self.cards:
-                x,y,cw,ch=model.geometry(card.row,w,h)
+            for x,y,cw,ch in rectangles:
                 region.union(cairo.RectangleInt(x,y,cw,ch))
             surface.input_shape_combine_region(region,0,0)
 
@@ -340,7 +385,7 @@ class Layer:
         Gtk.drag_finish(context,row is not None,False,timestamp)
 
     def visibility(self):
-        self.fixed.set_visible(not self.manager.application.hidden and not self.manager.application.overview_active)
+        self.fixed.set_visible(self.manager.desktop_mode != 'icons' and not self.manager.application.hidden and not self.manager.application.overview_active)
 
     def destroyed(self,*_):
         if self in self.manager.layers:self.manager.layers.remove(self)
@@ -376,7 +421,9 @@ class Card(Gtk.EventBox):
             except (OSError,GLib.Error) as error:LOG.warning('Group background: %s',error)
         header=Gtk.Box(spacing=8)
         handle=Gtk.EventBox();label=Gtk.Label(label=row['name'],xalign=0);label.set_ellipsize(Pango.EllipsizeMode.END);handle.add(label)
-        handle.set_tooltip_text(tr('拖动移动图标组，也可拖到其他屏幕。'))
+        handle.get_accessible().set_description(tr('拖动移动图标组，也可拖到其他屏幕。'))
+        handle.connect('realize', lambda widget: widget.get_window().set_cursor(
+            Gdk.Cursor.new_from_name(widget.get_display(), 'grab')))
         handle.add_events(Gdk.EventMask.BUTTON_PRESS_MASK|Gdk.EventMask.BUTTON_RELEASE_MASK|Gdk.EventMask.POINTER_MOTION_MASK)
         self.move_origin=None
         handle.connect('button-press-event',self.move_press);handle.connect('motion-notify-event',self.move_motion);handle.connect('button-release-event',self.move_release)
@@ -396,31 +443,70 @@ class Card(Gtk.EventBox):
         self.entries = entries
         if error:
             status=Gtk.Label(label=tr('文件夹不可用：')+error);status.set_line_wrap(True);status.set_max_width_chars(25);self.grid.put(status,8,8)
-        cells=model.grid(row,[entry.path.name for entry in entries])
-        cell_width=max(88,row['icon_size']+36);cell_height=row['icon_size']+48
+        self.buttons = {}
+        self.grid_width = 0
+        self.columns = 0
+        self.layout_idle = 0
+        self.cell_height = row['icon_size'] + 48
         for entry in entries:
-            cell=cells[entry.path.name]
-            button=Gtk.Button();button.set_relief(Gtk.ReliefStyle.NONE);button.set_size_request(cell_width,cell_height)
+            button=Gtk.Button();button.set_relief(Gtk.ReliefStyle.NONE)
             content=Gtk.Box(orientation=Gtk.Orientation.VERTICAL,spacing=4)
             icon=Gtk.Image.new_from_gicon(entry.icon,Gtk.IconSize.DIALOG);icon.set_pixel_size(row['icon_size']);content.pack_start(icon,False,False,0)
-            label=Gtk.Label(label=entry.name);label.set_max_width_chars(12);label.set_ellipsize(Pango.EllipsizeMode.END);content.pack_start(label,False,False,0)
+            label=Gtk.Label(label=entry.name);label.set_max_width_chars(1);label.set_ellipsize(Pango.EllipsizeMode.END);content.pack_start(label,False,False,0)
             button.add(content);button.set_tooltip_text(entry.name)
             button.connect('button-press-event',self.press,entry)
             button.connect('popup-menu', lambda widget, entry=entry: self.popup(widget, entry=entry))
             button.connect('key-press-event', self.file_key, entry)
             button.connect('clicked', lambda _button, entry=entry: self.launch(entry))
             button.add_events(Gdk.EventMask.POINTER_MOTION_MASK|Gdk.EventMask.BUTTON_RELEASE_MASK)
-            button.connect('motion-notify-event',self.icon_motion,entry,cell_width,cell_height)
-            button.connect('button-release-event',self.icon_release,entry,cell_width,cell_height)
-            self.grid.put(button,cell[0]*cell_width,cell[1]*cell_height)
-        self.grid.set_size_request(max(row['columns'],max((c[0]+1 for c in cells.values()),default=1))*cell_width,max((c[1]+1 for c in cells.values()),default=1)*cell_height)
+            button.connect('motion-notify-event',self.icon_motion,entry)
+            button.connect('button-release-event',self.icon_release,entry)
+            self.buttons[entry.path.name] = button
+            self.grid.put(button,0,0)
+        self.layout_icons(row['width'])
+        scroll.get_hadjustment().connect('changed', self.viewport_resized)
+        self.connect('destroy', self.cancel_layout)
         self.grid.drag_dest_set(Gtk.DestDefaults.ALL,[Gtk.TargetEntry.new(ICON_TARGET,Gtk.TargetFlags.SAME_APP,0),Gtk.TargetEntry.new(TARGET,Gtk.TargetFlags.SAME_APP,1)],Gdk.DragAction.MOVE)
-        self.grid.connect('drag-data-received',self.drop_icon,cell_width,cell_height)
+        self.grid.connect('drag-data-received',self.drop_icon)
         footer=Gtk.Box();count=Gtk.Label(label=tr('%s 项')%len(entries),xalign=0);footer.pack_start(count,True,True,0)
         resize=Gtk.EventBox();resize.add(Gtk.Label(label='◢'));resize.set_tooltip_text(tr('拖动调整大小'));resize.add_events(Gdk.EventMask.BUTTON_PRESS_MASK|Gdk.EventMask.BUTTON_RELEASE_MASK|Gdk.EventMask.POINTER_MOTION_MASK)
         self.resize_origin=None
         resize.connect('button-press-event',self.resize_press);resize.connect('motion-notify-event',self.resize_motion);resize.connect('button-release-event',self.resize_release)
         footer.pack_end(resize,False,False,0);body.pack_end(footer,False,False,0)
+
+    def viewport_resized(self, adjustment):
+        width = int(adjustment.get_page_size())
+        if width > 0 and model.grid_dimensions(self.row, width) != (self.columns, self.grid_width) and not self.layout_idle:
+            # Changing child requisitions inside GTK's allocation pass can
+            # leave their old widths on screen until the next external resize.
+            self.layout_idle = GLib.idle_add(self.apply_viewport_width, adjustment)
+
+    def apply_viewport_width(self, adjustment):
+        self.layout_idle = 0
+        width = int(adjustment.get_page_size())
+        if width > 0:
+            self.layout_icons(width)
+        return False
+
+    def cancel_layout(self, *_):
+        if self.layout_idle:
+            GLib.source_remove(self.layout_idle)
+            self.layout_idle = 0
+
+    def layout_icons(self, width):
+        columns, canvas = model.grid_dimensions(self.row, width)
+        if self.grid_width == canvas and self.columns == columns:
+            return
+        self.columns, self.grid_width = columns, canvas
+        self.cells = model.grid(self.row, self.buttons, columns)
+        for name, button in self.buttons.items():
+            column, line = self.cells[name]
+            left = column * canvas // columns
+            right = (column + 1) * canvas // columns
+            button.set_size_request(right - left, self.cell_height)
+            self.grid.move(button, left, line * self.cell_height)
+        rows = max((line + 1 for _, line in self.cells.values()), default=1)
+        self.grid.set_size_request(canvas, rows * self.cell_height)
 
     def background(self,widget,cr):
         import math
@@ -581,7 +667,7 @@ class Card(Gtk.EventBox):
             return self.popup(widget, event, entry)
         if event.button==1:
             widget.grab_focus()
-            self.icon_drag=(entry.path.name,event.x_root,event.y_root,list(self.row['cells'][entry.path.name]),False)
+            self.icon_drag=(entry.path.name,event.x_root,event.y_root,self.cells[entry.path.name],False)
             return True
         return False
 
@@ -605,24 +691,26 @@ class Card(Gtk.EventBox):
         self.manager.application.by_path[str(entry.path)]=entry
         self.layer.window.open_with(str(entry.path))
 
-    def icon_motion(self,widget,event,entry,cw,ch):
+    def icon_motion(self,widget,event,entry):
         if self.icon_drag is None or self.icon_drag[0]!=entry.path.name:return False
         name,sx,sy,cell,moved=self.icon_drag
         dx,dy=event.x_root-sx,event.y_root-sy
         if not moved and abs(dx)+abs(dy)<8:return True
         self.icon_drag=(name,sx,sy,cell,True)
-        self.grid.move(widget,round(cell[0]*cw+dx),round(cell[1]*ch+dy))
+        self.grid.move(widget,round(cell[0]*self.grid_width//self.columns+dx),round(cell[1]*self.cell_height+dy))
         return True
 
-    def icon_release(self,widget,event,entry,cw,ch):
+    def icon_release(self,widget,event,entry):
         if event.button!=1 or self.icon_drag is None:return False
         name,sx,sy,cell,moved=self.icon_drag;self.icon_drag=None
         if moved:
-            model.move_icon(self.row,name,round(cell[0]+(event.x_root-sx)/cw),round(cell[1]+(event.y_root-sy)/ch))
+            column = round(cell[0] + (event.x_root - sx) * self.columns / self.grid_width)
+            line = round(cell[1] + (event.y_root - sy) / self.cell_height)
+            model.move_icon(self.row,name,column,line,self.columns,self.cells)
             self.manager.save();GLib.idle_add(self.manager.render)
         return True
 
-    def drop_icon(self,widget,context,x,y,data,info,timestamp,cw,ch):
+    def drop_icon(self,widget,context,x,y,data,info,timestamp):
         if info == 1:
             position=widget.translate_coordinates(self.layer.fixed,x,y)
             if position:self.layer.drop(self.layer.fixed,context,*position,data,0,timestamp)
@@ -631,7 +719,8 @@ class Card(Gtk.EventBox):
         try:
             identity,name=json.loads((data.get_data()or b'').decode())
             if identity==self.row['id'] and name in self.row['cells']:
-                model.move_icon(self.row,name,int(x/cw),int(y/ch));self.manager.save();success=True
+                column = ((x + 1) * self.columns - 1) // self.grid_width
+                model.move_icon(self.row,name,column,y//self.cell_height,self.columns,self.cells);self.manager.save();success=True
                 GLib.idle_add(self.manager.render)
         except (ValueError,TypeError):pass
         Gtk.drag_finish(context,success,False,timestamp)

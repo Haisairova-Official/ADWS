@@ -28,7 +28,9 @@ import uuid
 SCHEMA = 1
 MARKER = '# ADWS optional login theme'
 SDDM_FRAGMENT = '/etc/sddm.conf.d/99-adws-theme.conf'
-ALLOWED_CONFIG = {SDDM_FRAGMENT, '/etc/plymouth/plymouthd.conf'}
+SDDM_DISPLAY_FRAGMENT = '/etc/sddm.conf.d/99-adws-display.conf'
+SDDM_DISPLAY_PROFILE = '/etc/adws-sddm-greeter.kdl'
+ALLOWED_CONFIG = {SDDM_FRAGMENT, SDDM_DISPLAY_FRAGMENT, SDDM_DISPLAY_PROFILE, '/etc/plymouth/plymouthd.conf'}
 BACKUP_ROOT = Path('/var/lib/adws/boot-theme-backups')
 NAME = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.+-]{0,127}')
 SYSTEM_ENV = {'PATH':'/usr/sbin:/usr/bin:/sbin:/bin','LC_ALL':'C','LANG':'C','LANGUAGE':'','TERM':'dumb'}
@@ -462,7 +464,12 @@ def _theme_inputs(root,directory):
 
 
 def plan(login_theme='preserve',boot_theme='preserve',*,root=Path('/'),runner=subprocess.run,
-         login_only=False,release_login=False):
+         login_only=False,release_login=False,greeter_display=None):
+    if greeter_display is not None:
+        if not login_only or release_login or (login_theme, boot_theme) != ('preserve', 'preserve'):
+            raise ValueError('Invalid combined greeter operation')
+        from adws_sddm_display import plan as display_plan
+        return display_plan(greeter_display, root, runner)
     if (login_only and boot_theme!='preserve') or (release_login and (not login_only or login_theme!='preserve')):
         raise ValueError('Invalid login theme operation')
     info=detect(root,runner,login_only=login_only);root=Path(info['root'])

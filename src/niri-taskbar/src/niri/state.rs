@@ -69,6 +69,13 @@ impl WindowSet {
                     if let Some(window)=state.windows.get_mut(&id) {window.focus_timestamp=focus_timestamp;}
                 }
             }
+            Event::WindowMinimizedChanged { id, is_minimized } => {
+                if let Some(Inner::Ready(state)) = &mut self.0 {
+                    if let Some(window) = state.windows.get_mut(&id) {
+                        window.is_minimized = is_minimized;
+                    }
+                }
+            }
             Event::WindowLayoutsChanged { changes } => {
                 if let Some(Inner::Ready(state)) = &mut self.0 {
                     for (window_id, layout) in changes.into_iter() {
@@ -337,6 +344,29 @@ mod tests {
         let mut value = upstream_window();
         value["is_minimized"] = json!(true);
         assert!(serde_json::from_value::<NiriWindow>(value).unwrap().is_minimized);
+    }
+
+    #[test]
+    fn last_minimized_window_releases_dock_until_a_window_is_restored() {
+        let mut state = WindowSet::new(false);
+        let workspaces = serde_json::from_value(json!({"WorkspacesChanged": {"workspaces": [{
+            "id": 10, "idx": 1, "name": null, "output": "DP-1", "is_urgent": false,
+            "is_active": true, "is_focused": true, "active_window_id": 1
+        }]}})).unwrap();
+        assert!(state.with_event(workspaces).is_none());
+        let first = upstream_window();
+        let mut second = first.clone();
+        second["id"] = json!(2);
+        second["is_focused"] = json!(false);
+        let windows = serde_json::from_value(json!({"WindowsChanged": {"windows": [first, second]}})).unwrap();
+        let initial = state.with_event(windows).unwrap();
+        assert_eq!(initial.iter().filter(|w| w.blocks_auto_dock()).count(), 2);
+
+        for (id, is_minimized, visible_tiles) in [(1, true, 1), (2, true, 0), (1, false, 1)] {
+            let cards = state.with_event(Event::WindowMinimizedChanged { id, is_minimized }).unwrap();
+            assert_eq!(cards.len(), 2, "minimized windows keep their taskbar cards");
+            assert_eq!(cards.iter().filter(|w| w.blocks_auto_dock()).count(), visible_tiles);
+        }
     }
 
     #[test]

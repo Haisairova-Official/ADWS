@@ -291,6 +291,12 @@ class DisplaySettingsPage(Gtk.Box):
         toolbar.pack_end(refresh, False, False, 0)
         arrangement.pack_start(toolbar, False, False, 0)
         self.pack_start(arrangement, False, False, 0)
+        self.sync_button = Gtk.Button(label=tr('登录界面布局待同步，打开 SDDM 设置'))
+        self.sync_button.set_halign(Gtk.Align.START)
+        self.sync_button.set_no_show_all(True)
+        self.sync_button.connect('clicked', lambda *_: self.host.show_page('sddm'))
+        arrangement.pack_start(self.sync_button, False, False, 0)
+        self.connect('unmap', lambda *_: self.sync_button.hide())
         default_section = section('ADWS 默认屏幕', '默认桌面图标和仅限主屏幕的小组件显示于此；开始菜单跟随鼠标所在屏幕。')
         self.default_monitor = Gtk.ComboBoxText()
         self.default_monitor.connect('changed', self.default_monitor_changed)
@@ -592,7 +598,9 @@ class DisplaySettingsPage(Gtk.Box):
             dialog.destroy()
         if response == Gtk.ResponseType.OK:
             should_persist = self.persist_switch.get_active() and self.host.display_session == 'niri'
+            sync_due = False
             def save():
+                nonlocal sync_due
                 try:
                     if should_persist:
                         from adws_display_profile import persist
@@ -604,7 +612,14 @@ class DisplaySettingsPage(Gtk.Box):
                     raise
                 finally:
                     self.guard = None
-            self.host.run_worker(save, lambda: self.set_outputs(new))
+                if self.host.display_session == 'niri':
+                    from adws_sddm_reminder import check
+                    sync_due = check()
+            def saved():
+                if self.active:
+                    self.set_outputs(new)
+                    self.sync_button.set_visible(sync_due)
+            self.host.run_worker(save, saved)
         else:
             def restore():
                 try:

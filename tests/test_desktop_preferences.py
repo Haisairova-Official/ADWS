@@ -22,6 +22,26 @@ class PreferencesTests(unittest.TestCase):
             self.assertIs(preferences.choose([first,second],monitor),second)
             self.assertEqual(preferences.load()['label'],'Second display')
 
+    def test_mode_migrates_without_changing_visibility_monitor_or_unknown_fields(self):
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {'XDG_CONFIG_HOME': folder}):
+            self.assertEqual(preferences.mode(), 'workspace')
+            preferences.path().parent.mkdir()
+            preferences.path().write_text('{"widgets_visible":false,"extension":17}')
+            for mode in ('icons', 'mixed', 'workspace'):
+                preferences.save_mode(mode)
+                self.assertEqual(preferences.mode(), mode)
+                self.assertEqual(preferences.load()['extension'], 17)
+                self.assertFalse(preferences.widgets_visible())
+            preferences.save('Second')
+            preferences.save_mode('mixed')
+            preferences.save_widgets_visibility(True)
+            self.assertEqual(preferences.load()['default_monitor'], 'Second')
+            self.assertEqual(preferences.mode(), 'mixed')
+            with self.assertRaises(ValueError):
+                preferences.save_mode('other')
+            self.assertEqual(preferences.mode(), 'mixed')
+            self.assertEqual(preferences.mode({'mode': ['invalid']}), 'workspace')
+
     def test_widget_visibility_is_persistent_and_independent(self):
         with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ,{'XDG_CONFIG_HOME':folder}):
             self.assertTrue(preferences.widgets_visible())

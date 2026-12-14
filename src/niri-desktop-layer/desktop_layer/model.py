@@ -398,8 +398,22 @@ def launch_entry(entry: Entry, context=None, allow_untrusted: bool = False) -> b
     return Gio.AppInfo.launch_default_for_uri(Gio.File.new_for_path(str(path)).get_uri(), context)
 
 
+def covered_grid_cells(rectangles, columns, rows, margin, cell_width, cell_height):
+    """Cells intersecting visible group cards, in desktop logical coordinates."""
+    covered = set()
+    for x, y, width, height in rectangles:
+        if width <= 0 or height <= 0:
+            continue
+        left = max(0, (x - margin) // cell_width)
+        top = max(0, (y - margin) // cell_height)
+        right = min(columns, (x + width - margin + cell_width - 1) // cell_width)
+        bottom = min(rows, (y + height - margin + cell_height - 1) // cell_height)
+        covered.update((col, row) for col in range(left, right) for row in range(top, bottom))
+    return covered
+
+
 def arrange_grid(
-    keys: list[str], saved: dict[str, list[int]], columns: int, rows: int
+    keys: list[str], saved: dict[str, list[int]], columns: int, rows: int, blocked=()
 ) -> dict[str, tuple[int, int]]:
     """Keep valid saved cells, then fill free cells down each column.
 
@@ -409,7 +423,7 @@ def arrange_grid(
     if columns <= 0 or rows <= 0:
         return {}
     unique_keys = list(dict.fromkeys(keys))
-    occupied: set[tuple[int, int]] = set()
+    occupied: set[tuple[int, int]] = set(blocked)
     positions: dict[str, tuple[int, int]] = {}
     for key in unique_keys:
         cell = saved.get(key)

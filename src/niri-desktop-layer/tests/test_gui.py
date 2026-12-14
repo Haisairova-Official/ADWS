@@ -191,7 +191,7 @@ class DesktopGuiTests(unittest.TestCase):
                         label = item.get_label()
                     rows[label] = item
                 return rows
-            labels = ['创建图标组', '桌面小组件…', '显示图标组', '显示桌面小组件', '壁纸',
+            labels = ['创建图标组', '桌面小组件…', '显示图标组', '显示桌面小组件', '桌面模式', '壁纸',
                       '默认显示器…', 'ADWS设置', '退出桌面环境']
             rows = actions()
             self.assertEqual(list(rows), [_tr(label) for label in labels])
@@ -211,6 +211,113 @@ class DesktopGuiTests(unittest.TestCase):
             rows[_tr('显示图标组')].activate()
             self.assertTrue(view.desktop_groups.fixed.get_visible())
             view.destroy()
+        self.run_preview(self.Config(), scenario, icon_groups=True)
+
+    def test_desktop_modes_route_loose_icons_and_preserve_positions(self):
+        from adws_desktop_groups import Layer
+        import adws_desktop_preferences as preferences
+        from copy import deepcopy
+        first = str(self.desktop / 'item-0000.txt')
+        for index in range(2, 16):
+            (self.desktop / f'item-{index:04d}.txt').touch()
+
+        def scenario(app):
+            yield lambda: app.views and app.views[0].get_mapped() and not app.group_manager.loading
+            left = app.views[0]
+            left.connector_key = 'DP-1'
+            left.monitor_key = 'first-monitor-identity'
+            # Two real preview windows on the isolated X display represent different outputs.
+            right = type(left)(app, left.monitor, 'second-monitor-identity')
+            right.connector_key = 'DP-2'
+            app.views.append(right)
+            right.desktop_groups = Layer(app.group_manager, right)
+            before = {'DP-1:0': {first: [6, 2]}}
+            app.positions = deepcopy(before)
+            preferences.save(left.monitor_key)
+            app.group_manager.apply_preferences()
+            yield lambda: right.get_mapped() and left.desktop_groups.cards
+            self.assertFalse(left.shows_icons or right.shows_icons)
+            self.assertFalse(left.rects or right.rects)
+            group_data = deepcopy(app.group_manager.data['groups'])
+            with patch.object(right, 'popup') as popup:
+                right.button_press(right.area, self.event((15, 15), button=3))
+                popup.assert_called_once()
+            # Select through the same radio item used by the desktop context menu.
+            self.activate_menu(right, _tr('桌面模式'), _tr('图标模式'))
+            yield lambda: left.rects and not app.group_manager.loading
+            self.assertTrue(left.shows_icons)
+            self.assertFalse(right.shows_icons or right.rects)
+            self.assertFalse(left.desktop_groups.fixed.get_visible() or right.desktop_groups.fixed.get_visible())
+            self.assertEqual(app.positions, before)
+            original = dict(left.rects)
+            self.assertEqual(original[first][:2], (18 + 6 * 112, 18 + 2 * 104))
+            # Writing settings while the daemon is alive must move files immediately.
+            preferences.save(right.monitor_key)
+            yield lambda: right.shows_icons and not left.rects
+            preferences.save(left.monitor_key)
+            preferences.save_mode('mixed')
+            yield lambda: app.group_manager.desktop_mode == 'mixed' and bool(left.blocked_cells) and left.rects
+            self.assertTrue(left.desktop_groups.fixed.get_visible() and left.desktop_groups.cards)
+            self.assertFalse(right.rects)
+            self.assertEqual(app.positions, before)
+            def avoids_groups():
+                for x,y,w,h in left.rects.values():
+                    for gx,gy,gw,gh in left.group_rectangles:
+                        if x < gx+gw and gx < x+w and y < gy+gh and gy < y+h:
+                            return False
+                return True
+            self.assertTrue(avoids_groups())
+            row = app.group_manager.data['groups'][0]
+            row.update(name='A long group title '*15, width=220)
+            app.group_manager.render()
+            yield lambda: left.rects and all(c.get_allocated_width() >= 220 for c in left.desktop_groups.cards)
+            actual = left.desktop_groups.cards[0].get_allocation()
+            self.assertGreaterEqual(left.group_rectangles[0][2], actual.width)
+            self.assertTrue(avoids_groups())
+            # An almost full desktop leaves one column or one cell per page;
+            # a completely covered desktop offers no invisible file or editor.
+            width, height = left.area.get_allocated_width(), left.area.get_allocated_height()
+            row.update(name='One free column', x=0, y=0, width=18 + (left.columns - 1)*112, height=height)
+            app.group_manager.render()
+            yield lambda: left.page_capacity() == left.rows and left.pages() > 1
+            seen = set()
+            for page in range(left.pages()):
+                left.change_page(page - left.page)
+                self.assertTrue(avoids_groups())
+                seen.update(left.rects)
+            self.assertEqual(seen, set(app.by_path))
+            left.page = 0
+            row.update(x=0, y=0, width=width, height=height)
+            app.group_manager.render()
+            yield lambda: left.page_capacity() == 0 and not left.rects
+            self.assertEqual(left.pages(), 1)
+            self.assertFalse(left.toolbar[2])
+            left.create_item('text', 'text.txt')
+            self.assertIsNone(left.new_item)
+            self.assertEqual(app.positions, before)
+            row.update(group_data[0])
+            app.group_manager.render()
+            yield lambda: left.rects and avoids_groups()
+            left.button_press(left.area, self.event(self.center(left.rects[first]), kind=self.Gdk.EventType._2BUTTON_PRESS))
+            self.launch.assert_called_once()
+            left.relayout()
+            # Explicitly sorting this mode clears inherited positions only in mixed mode.
+            app.rearrange()
+            self.assertNotEqual(left.rects[first], original[first])
+            self.assertEqual(app.positions['DP-1:0'], before['DP-1:0'])
+            self.activate_menu(left, _tr('桌面模式'), _tr('工作区模式'))
+            yield lambda: not left.shows_icons and left.desktop_groups.fixed.get_visible()
+            self.assertEqual(app.group_manager.data['groups'], group_data)
+            app.set_hidden(True)
+            self.activate_menu(right, _tr('桌面模式'), _tr('图标模式'))
+            self.assertTrue(app.hidden)
+            app.set_hidden(False)
+            yield lambda: left.rects
+            self.assertEqual(left.rects, original)
+            self.assertFalse(right.rects)
+            right.destroy()
+            left.close()
+
         self.run_preview(self.Config(), scenario, icon_groups=True)
 
     def test_explorer_menus_sort_metadata_icon_sizes_properties_and_preferences(self):

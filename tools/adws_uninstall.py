@@ -86,6 +86,10 @@ def remove_autostart(*, keep_keyboard_profile=False):
     if not path.is_file():
         return
     text = path.read_text()
+    from adws_session_reveal import BEGIN as REVEAL_BEGIN, apply as set_reveal
+    if REVEAL_BEGIN in text:
+        set_reveal('system', path=path, uninstall=True)
+        text = path.read_text()
     pattern = re.compile(r'(?ms)^[ \t]*// ==== ADWS 桌面图标层自启（自动生成）====[^\n]*\n.*?^[ \t]*// ==== ADWS 桌面图标层自启 END ====[^\n]*\n?')
     from adws_autostart import PATTERN
     cleaned = PATTERN.sub('', pattern.sub('', text))

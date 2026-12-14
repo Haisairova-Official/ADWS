@@ -15,7 +15,7 @@ from check_rust_taskbar_wayland import child_environment, wait_for
 
 
 @contextmanager
-def nested_input(root):
+def nested_input(root, *, config=None):
     env = child_environment(root)
     with ExitStack() as stack:
         def run(*args, **kwargs):
@@ -46,9 +46,10 @@ def nested_input(root):
         env['DBUS_SESSION_BUS_ADDRESS'] = bus.stdout.readline().decode().strip()
         xserver = spawn('xvfb', ['Xvfb', '-displayfd', '1', '-screen', '0', '1600x900x24', '-nolisten', 'tcp'], True)
         env['DISPLAY'] = ':' + xserver.stdout.readline().decode().strip()
-        config = root / 'test.kdl'
-        config.write_text('animations { off; }\nhotkey-overlay { skip-at-startup; }\n'
-                          'window-rule { match title="ADWS"; open-floating true; }\n')
+        if config is None:
+            config = root / 'test.kdl'
+            config.write_text('animations { off; }\nhotkey-overlay { skip-at-startup; }\n'
+                              'window-rule { match title="ADWS"; open-floating true; }\n')
         spawn('niri', ['niri', '--config', str(config)])
         runtime = Path(env['XDG_RUNTIME_DIR'])
         ipc = wait_for('private Niri', lambda: next(runtime.glob('niri.*.sock'), None))

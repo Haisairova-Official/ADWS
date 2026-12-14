@@ -13,6 +13,7 @@ import shutil
 
 MANIFEST_VERSION = 1
 MANAGERS = ('pacman', 'apt-get', 'dnf')
+OPTIONAL_FEATURES = ('brightness', 'lock', 'palette', 'animation-media')
 
 
 def packages(arch, debian=None, fedora=None):
@@ -46,6 +47,15 @@ FEATURE_MANIFEST = {
             'pipewire python3-gstreamer1 pipewire-gstreamer gstreamer1-plugins-base gstreamer1-plugins-good'),
         'configs': [], 'services': ['pipewire.socket', 'existing PipeWire session manager'],
         'acceptance': ['Gst / GstApp and capture elements', 'real window capture produces a frame'],
+    },
+    'animation-media': {
+        'label': '开屏动画媒体播放', 'commands': [('python3',)],
+        'packages': packages(
+            'python-gobject python-cairo python-pillow gtk3 gtk-layer-shell gst-python gst-plugins-base gst-plugins-good gst-libav',
+            'python3-gi python3-gi-cairo python3-pil gir1.2-gtk-3.0 gir1.2-gtklayershell-0.1 python3-gst-1.0 gir1.2-gst-plugins-base-1.0 gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-libav',
+            'python3-gobject python3-cairo python3-pillow gtk3 gtk-layer-shell python3-gstreamer1 gstreamer1-plugins-base gstreamer1-plugins-good gstreamer1-plugin-libav'),
+        'configs': ['Niri session reveal', 'XDG_DATA_HOME/adws/session-animations'],
+        'services': [], 'acceptance': ['import and play a local animation in a Niri session'],
     },
     'screenshot': {
         'label': '截图', 'commands': [('grim',), ('slurp',), ('wl-copy',)],

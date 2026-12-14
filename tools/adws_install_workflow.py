@@ -938,7 +938,8 @@ def main(argv=None):
     parser.add_argument('--palette-targets',nargs='+',choices=TARGETS,help='明确选择随壁纸配色同步的终端、通知或默认图标')
     parser.add_argument('--palette-icon-base',help='图标配色继承的现有图标主题')
     parser.add_argument('--foot-shell',choices=('bash','zsh'),help='给所选 Shell 注册 Foot 终端内实时配色')
-    parser.add_argument('--skip-feature', action='append', choices=('brightness','lock','palette'),
+    from adws_install_features import OPTIONAL_FEATURES
+    parser.add_argument('--skip-feature', action='append', choices=OPTIONAL_FEATURES,
                         help='跳过可选功能及其专用依赖，可重复指定')
     parser.add_argument('--input-addons', choices=('auto','install','skip'), default='auto',
                         help='可选 Fcitx 拼音扩展；全新中文拼音配置需要此包')
@@ -998,7 +999,7 @@ def main(argv=None):
     if not args.plan:
         choose_applications(mode, app_choices)
     from adws_install_features import selected_features, FEATURE_MANIFEST
-    optional_features = ['brightness', 'lock', 'palette']
+    optional_features = list(OPTIONAL_FEATURES)
     skipped = args.skip_feature or []
     if interactive() and not args.plan and args.skip_feature is None:
         enabled = select_targets('可选功能', optional_features,

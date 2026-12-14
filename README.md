@@ -6,7 +6,7 @@
 
 **A simpler desktop experience for Niri.**
 
-开发版本 / Development: **1.38-F** · 构建 / Build: **1.38.06** · [更新记录 / Changelog](CHANGELOG.md)
+开发版本 / Development: **1.38-G** · 构建 / Build: **1.38.07** · [更新记录 / Changelog](CHANGELOG.md)
 
 版本规则：内部构建 `1.38.00` 对外显示 `1.38`；`1.38.01` 显示 `1.38-A`，`1.38.06` 显示 `1.38-F`。开发代号仅保留在构建元数据的 `codename` 字段。
 
@@ -15,6 +15,13 @@
 开发中：系统设置的“输入与快捷键 → 快捷键”新增 VMware 虚拟机模式，可开关焦点自动切换、修改切换／恢复键。切换使用系统通知，恢复键标识仅在虚拟机模式显示。
 
 In development: VMware mode in Settings → Input & shortcuts → Shortcuts supports focus switching and a configurable recovery shortcut. Mode changes use system notifications; the recovery badge appears only in VM mode.
+
+## 1.38-G 更新概要
+
+- 新增工作区、图标和混合桌面模式，普通图标自动避开图标组。固定列数的图标均匀排列，也可自动计算列数。
+- 修复最后一个窗口最小化后任务栏未恢复浮动的问题。
+- SDDM 支持切换 Wayland 并一键同步 Niri 显示器布局，布局变化后提示再次同步。
+- 新增 Niri 开屏动画托管，可添加和预览 GIF、MP4、WebM 或本地可执行程序。
 
 ## 1.38-F 更新概要
 
@@ -66,11 +73,23 @@ adws taskbar-backend rust && adws taskbar --restart
 
 新增可拖动、缩放和锁定的桌面组件，含时钟、日历、便签与独立桌面歌词。模组包可同时提供桌面和任务栏组件，两类布局与实例分离。设置中分别管理模组包、任务栏实例与桌面实例；桌面组件支持重复添加、复制以及按实例自定义 GTK 3 CSS。[使用与开发说明](docs/desktop-widgets.md)。
 
+在桌面空白处右键选择「桌面模式」，或进入「设置 → 桌面与文字」。默认的「工作区模式」仅显示图标组。「图标模式」恢复传统桌面，直接在默认显示器上显示桌面文件夹中的图标。「混合模式」同时显示两者，普通图标在图标组以外的空位排列。桌面小组件有独立的显示开关。
+
+命令行可用 `adws desktop --mode` 查看当前模式，传入 `workspace`、`icons` 或 `mixed` 即可切换。
+
 右击桌面空白处可创建图标组、管理小组件、更换壁纸或选择默认显示器。“显示图标组”和“显示桌面小组件”分别保存。右击组标题或组内空白处，选择“新建”可在该组文件夹创建文件夹、文本文档或 Markdown 文档。“查看”和“排列图标”只作用于当前组。右击文件可选择打开方式、复制路径、重命名、移到回收站或查看属性。
 
 截图、取色与窗口预览的运行依赖现在也由 `./install.sh` 检查和补齐（含预编译安装）。安装后会实际检查 Gst/GstApp 和 `pipewiresrc`、`pngenc` 等元素；缺失时明确列出，不再只检查 Python/GTK。依赖包括 `grim`、`slurp`、`wl-clipboard`、GStreamer Python 绑定、基础／good 插件与 PipeWire 插件；保留已有 PipeWire 会话管理器，不替换音频后端。Niri 自带截图走原生接口；其他支持的 Wayland 截图与取色使用外部工具。窗口预览还需要当前 Niri 会话提供 ScreenCast 服务及运行中的 PipeWire，安装检测不会尝试截取窗口。软件包映射已核对 [Arch](https://wiki.archlinux.org/title/GStreamer)、[Ubuntu](https://packages.ubuntu.com/noble/arm64/python3-gst-1.0) 和 [Fedora](https://packages.fedoraproject.org/pkgs/pipewire/pipewire-gstreamer/) 官方列表。
 
 任务栏吸附与菜单圆角独立：吸附时任务栏外端变直角，分体栏内侧保留原有圆角／尖角；右键菜单始终沿用菜单圆角，不随吸附切换。悬浮任务栏仍保留四角圆润及透明外沿。
+
+## 登录界面与 Niri 开屏动画
+
+在「设置 → 会话与组件 → Niri 开屏动画」可以沿用原动画、预览并启用 ADWS 淡入，或关闭开屏动画。选择「沿用原配置」可恢复此前由 ADWS 接管的 KALEIDXSCOPE 启动项。
+
+点「添加动画…」可导入 GIF、MP4、WebM，也可以选择自己的可执行程序或脚本并填写启动参数。添加后可先预览，点「应用开屏设置」后在下次登录 Niri 时播放。媒体文件会复制到个人动画库，在每块屏幕上居中等比、静音播放一次，最长 15 秒。程序使用原路径和所在目录启动，移动程序后需重新添加。要移除正在使用的动画，先选用另一项并应用。
+
+在「设置 → SDDM 接管」打开「使用 Wayland 启动登录界面」，再点「同步 Niri 显示器布局」。SDDM 下次启动时会使用这份布局。之后调整 Niri 显示器布局时，ADWS 会提醒你再次同步；需要时可在同一页恢复系统显示配置。
 
 ## 安装 Niri（1.36）
 
@@ -401,6 +420,7 @@ Window hover/focus transitions and settings-tab crossfades are independently opt
 
 ### Highlights
 
+- **Desktop modes:** choose a mode from the desktop context menu or in Settings → Desktop and text. Workspace mode shows icon groups, Icon mode shows individual Desktop folder items on the default display, and Mixed mode places individual icons in the free space around groups. Desktop widgets have their own visibility setting.
 - **Desktop icon groups:** right-click a group to create folders, text files or Markdown documents in its directory, change its view, or arrange its icons. Right-click a file to open, rename, trash or inspect it. The desktop background menu controls groups, widgets, wallpaper and default display.
 - **Clock settings:** right-click the clock to configure date, weekday and seconds. Date formats follow the system time locale recommendation or your manual choice. The default two-line layout puts larger time above a smaller date. Custom formats support `YYYY-MM-DD`, `HH:mm:SS` and more (`MM` = month, `mm` = minute). Left-click does nothing.
 - **Bottom taskbar:** show Niri windows, workspaces, the clock and plugins. Window items scroll when space runs out, and the taskbar has a context menu.

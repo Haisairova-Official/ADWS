@@ -23,6 +23,10 @@
 
 SDDM 使用 `/etc/sddm.conf.d/99-adws-theme.conf` 保存 `[Theme] Current`。如果 `/etc/sddm.conf` 或排序更后的配置覆盖该项，先列出冲突。若目标片段已被用户占用，也不会覆盖。不会自动改动默认登录管理器、已有桌面会话或自启动服务。
 
+安装后，「设置 → SDDM 接管」可单独选择登录界面的显示协议。启用 Wayland 时会检查系统的 SDDM Wayland 助手、Qt 平台插件与 Niri，并校验独立的登录界面配置。协议设置保存在 `/etc/sddm.conf.d/99-adws-display.conf`，登录用 Niri 从 `/etc/adws-sddm-greeter.kdl` 读取显示设置。
+
+在正在运行的 Niri 会话中点击「同步 Niri 显示器布局」，可复制已连接显示器的启停状态、分辨率、刷新率、缩放、旋转与位置。后续布局变化时，ADWS 会提示手动再次同步。选择「恢复系统显示配置」会释放这两个文件的接管；SDDM 主题有单独的恢复按钮。显示协议和布局在下次启动 SDDM 时生效。[SDDM 的 Wayland 启动流程](https://github.com/sddm/sddm/blob/v0.21.0/src/helper/waylandhelper.cpp)
+
 Plymouth 只合并 `/etc/plymouth/plymouthd.conf` 的 `[Daemon] Theme`，保留其他选项和注释。重建命令仅为审核过的每个 preset：
 
 ```text

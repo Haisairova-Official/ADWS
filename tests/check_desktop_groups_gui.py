@@ -6,6 +6,7 @@ import tempfile
 import time
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 import gi
 gi.require_version('Gtk','3.0')
 from gi.repository import Gtk,Gdk,GLib
@@ -38,6 +39,116 @@ def pump(condition):
         if condition():return
         time.sleep(.01)
     raise AssertionError('Timed out')
+
+
+def check_group_columns(manager, layer, root):
+    directory = root / 'spacing'
+    directory.mkdir()
+    names = [f'{index}.txt' for index in range(6)] + ['z' * 180 + '.txt']
+    for name in names:
+        (directory / name).touch()
+    group = new_group(directory, monitor=layer.window.monitor_key)
+    # An existing Downloads group can carry old rows, missing files, and
+    # user-defined order that differs from the directory scan's sort order.
+    order = [names[i] for i in (4, 0, 1, 3, 6, 2, 5)]
+    legacy_slots = (0, 1, 6, 9, 17, 18, 40)
+    saved = {name: [slot % 4, slot // 4] for name, slot in zip(order, legacy_slots)}
+    saved.update({'.hidden.txt': [2, 0], 'already-deleted.txt': [3, 0]})
+    (directory / '.hidden.txt').touch()
+    group.update(width=460, columns=3, cell_columns=4, cells=saved)
+    manager.data['groups'] = [group]
+    manager.refresh()
+    pump(lambda: len(layer.cards) == 1 and layer.cards[0].row is group
+         and len(layer.cards[0].entries) == len(names) and not manager.loading)
+
+    def choose_columns(value):
+        previous = str(group['columns'])
+        def choose(dialog):
+            combo = next(w for w in children(dialog) if isinstance(w, Gtk.ComboBoxText)
+                         and w.get_active_id() == previous and w.get_active_id().isdecimal())
+            assert combo.get_model() is not None
+            ids = [r[combo.get_id_column()] for r in combo.get_model()]
+            assert ids == [str(number) for number in range(17)], ids
+            assert combo.set_active_id('0') and combo.get_active_text() == tr('自动')
+            assert combo.set_active_id(value)
+            wheel = Gdk.Event.new(Gdk.EventType.SCROLL)
+            wheel.direction = Gdk.ScrollDirection.DOWN
+            wheel.set_device(Gdk.Display.get_default().get_default_seat().get_pointer())
+            assert combo.emit('scroll-event', wheel) and combo.get_active_id() == value
+            return Gtk.ResponseType.OK
+        with patch.object(Gtk.Dialog, 'run', choose):
+            manager.edit(layer.window, group)
+        assert group['columns'] == int(value)
+        assert json.loads(manager.path.read_text())['groups'][0]['columns'] == int(value)
+        pump(lambda: not manager.pending and not manager.loading and len(layer.cards[0].entries) == len(names))
+
+    def rows():
+        card = layer.cards[0]
+        by_y = {}
+        for button in card.grid.get_children():
+            if isinstance(button, Gtk.Button):
+                a = button.get_allocation()
+                by_y.setdefault(a.y, []).append((a.x, a.width))
+        return [sorted(by_y[y]) for y in sorted(by_y)]
+
+    def adjustment():
+        scroll = next(w for w in children(layer.cards[0]) if isinstance(w, Gtk.ScrolledWindow))
+        return scroll.get_hadjustment()
+
+    def assert_packed(expected, columns):
+        buttons = [w for w in layer.cards[0].grid.get_children() if isinstance(w, Gtk.Button)]
+        buttons.sort(key=lambda w: (w.get_allocation().y, w.get_allocation().x))
+        assert [w.get_tooltip_text() for w in buttons] == expected, 'Saved file order changed'
+        canvas = round(adjustment().get_upper())
+        for index, button in enumerate(buttons):
+            rect = button.get_allocation()
+            row_index, column = divmod(index, columns)
+            assert (rect.x, rect.y) == (column * canvas // columns, row_index * rect.height), (
+                f'Gap before visible item {index + 1}: expected row {row_index + 1}, column {column + 1}, '
+                f'got x={rect.x}, y={rect.y} in {canvas}px of content')
+
+    def fixed_layout_ready():
+        grid = layer.cards[0].grid
+        buttons = [w for w in grid.get_children() if isinstance(w, Gtk.Button)]
+        if len(buttons) != len(order) or min(w.get_allocated_width() for w in buttons) < 2:
+            return False
+        return abs(buttons[0].get_allocated_width() * 3 - adjustment().get_page_size()) <= 3
+    pump(fixed_layout_ready)
+    assert_packed(order, 3)
+    first, second, last = rows()
+    assert first == second and last == first[:1], (first, second, last)
+    width = adjustment().get_page_size()
+    for index, (x, button_width) in enumerate(first):
+        expected_center = (index + 0.5) * width / 3
+        assert abs(x + button_width / 2 - expected_center) <= 3, (first, width)
+    assert max(w for _, w in first) - min(w for _, w in first) <= 1, first
+    assert adjustment().get_upper() <= width + 1, 'A long filename overflows three usable columns'
+
+    choose_columns('16')
+    pump(lambda: len(rows()) == 1 and adjustment().get_upper() > adjustment().get_page_size() + 1)
+    assert_packed(order, 16)
+    assert all(width >= group['icon_size'] for _, width in rows()[0])
+    choose_columns('0')
+    pump(lambda: len(rows()) > 1 and adjustment().get_upper() <= adjustment().get_page_size() + 1)
+    narrow_count = len(rows()[0])
+    assert_packed(order, narrow_count)
+    card = layer.cards[0]
+    group['width'] = 730
+    layer.place()
+    pump(lambda: len(rows()[0]) > narrow_count)
+    assert_packed(order, layer.cards[0].columns)
+    group['width'] = 460
+    layer.place()
+    pump(lambda: len(rows()[0]) == narrow_count)
+    assert layer.cards[0] is card, 'Resizing an automatic grid replaced the whole card'
+    assert adjustment().get_upper() <= adjustment().get_page_size() + 1
+    assert_packed(order, narrow_count)
+    removed = order.pop(1)
+    (directory / removed).unlink()
+    pump(lambda: len(layer.cards[0].entries) == len(order) and
+         sum(map(len, rows())) == len(order) and rows()[0][0][1] > 1)
+    assert_packed(order, narrow_count)
+    print('PASS: sparse saved groups fill each row in saved order, including after resize and file removal')
 
 with tempfile.TemporaryDirectory() as folder:
     root=Path(folder);os.environ['XDG_CONFIG_HOME']=str(root/'config');(root/'a.txt').write_text('fixture')
@@ -95,6 +206,11 @@ with tempfile.TemporaryDirectory() as folder:
         manager.data['groups'].append(duplicate)
         manager.refresh()
         pump(lambda: len(layers[0].cards) == 2 and not manager.loading)
+        # A group whose column setting was never edited keeps its manual gap.
+        manual = layers[0].cards[1]
+        button = next(w for w in manual.grid.get_children() if w.get_tooltip_text() == 'a.txt')
+        pump(lambda: button.get_allocated_height() > 1)
+        assert button.get_allocation().y == 3 * button.get_allocated_height()
         def activate_group_submenu(parent, label):
             card = layers[0].cards[0]
             assert card.emit('popup-menu')
@@ -171,6 +287,7 @@ with tempfile.TemporaryDirectory() as folder:
         assert provider is manager.provider and cards==[layer.cards[0] for layer in layers],'Theme change recreated live UI'
         print('PASS: palette update and atomic replacement reuse widgets; closed combos ignore wheel')
         print('PASS: default-screen routing, floating settings, material/opacity roundtrip, no state-file rescan loop')
+        check_group_columns(manager, layers[1], root)
     finally:
         manager.close()
         for window in windows:window.destroy()

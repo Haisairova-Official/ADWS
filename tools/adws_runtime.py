@@ -196,6 +196,8 @@ def help_text(component=None):
         commands = commands.replace("  -v", _tr("  -u, --update         检查 GitHub Release 更新，确认后安装\n      --preview        与 -u / --update 合用，检查 Beta 渠道\n") + "  -v", 1)
     if component is None:
         commands += _tr('依赖修复（操作前会询问）：\n  adws check --repair-waybar  检查 Waybar；安装/升级软件包或构建兼容版本\n  adws check --install-fonts  检测并补装 Nerd Fonts 图标字体（约 3 MB）\n  编译版 Waybar 使用用户专用目录；字体安装保留原来的正文字体。\n\n')
+    if component in (None, 'desktop'):
+        commands += '  adws desktop --mode [workspace|icons|mixed]\n'
     target = component or "desktop"
     commands += _tr('  sidebar              打开侧边栏小工具\n')
     commands += _tr('  start-menu           打开 ADWS 开始菜单\n\n')
@@ -257,6 +259,8 @@ def main(argv=None, quiet=False):
     parser.add_argument('-h', '--help', '-?', action='help')
     parser.add_argument('component', nargs='?', choices=('desktop', 'taskbar'))
     action = parser.add_mutually_exclusive_group(required=True)
+    from adws_desktop_preferences import MODES
+    action.add_argument('--mode', nargs='?', const='current', choices=('current', *MODES))
     action.add_argument('--start', '-s', action='store_true')
     action.add_argument('--stop', '-S', action='store_true')
     action.add_argument('--kill', '-k', action='store_true')
@@ -270,6 +274,17 @@ def main(argv=None, quiet=False):
     args = parser.parse_args(argv)
     if args.log_level is not None and not args.debug:
         parser.error(_tr('-1 到 -6 仅用于 --debug/-d'))
+    if args.mode is not None:
+        if args.component != 'desktop':
+            parser.error('Usage: adws desktop --mode [workspace|icons|mixed]')
+        from adws_desktop_preferences import mode, save_mode
+        if args.mode != 'current':
+            try:
+                save_mode(args.mode)
+            except OSError as exc:
+                parser.exit(1, str(exc) + '\n')
+        print(mode())
+        return 0
     if os.environ.get("ADWS_TASKBAR_PREVIEW") == "1" and args.component in (None, "taskbar"):
         if args.start or args.restart:
             from adws_native_taskbar import reload_preview

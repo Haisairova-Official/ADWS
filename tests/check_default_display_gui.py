@@ -11,6 +11,7 @@ import adws_desktop_preferences as prefs
 class Host(Gtk.Window):
     closed=False;busy=False;display_session='niri'
     def __init__(self):super().__init__();self.dirty=set()
+    def show_page(self, key):self.navigated_to = key
     def mark_dirty(self,key):self.dirty.add(key)
     def update_footer(self):pass
     def confirm(self,*_):return True
@@ -28,5 +29,18 @@ with tempfile.TemporaryDirectory() as folder,patch.dict(os.environ,{'XDG_CONFIG_
         assert prefs.load()['default_monitor']=='id-2'
         page.set_outputs(outputs)
         assert page.default_monitor.get_active_id()=='id-2'
+        page.persist_switch.set_active(False)
+        with patch('adws_sddm_reminder.check',return_value=True) as check, \
+                patch('adws_display.restore_all'), patch.object(Gtk.Dialog,'run',return_value=Gtk.ResponseType.CANCEL):
+            page.ask_keep(outputs, outputs, [])
+            check.assert_not_called()
+            assert not page.sync_button.get_visible()
+        with patch('adws_sddm_reminder.check',return_value=True) as check, \
+                patch.object(Gtk.Dialog,'run',return_value=Gtk.ResponseType.OK):
+            page.ask_keep(outputs, outputs, [])
+            check.assert_called_once()
+            assert page.sync_button.get_visible()
+            page.sync_button.clicked()
+            assert host.navigated_to == 'sddm'
         host.destroy()
     print('PASS: explicit default-display setting, immediate persistence and disconnected selection retention')

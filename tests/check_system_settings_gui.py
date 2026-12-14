@@ -27,6 +27,24 @@ with patch('adws_display.outputs',return_value=monitors), patch('adws_display.de
   w.show_page(page.key);pump(.8)
   assert w.stack.get_visible_child_name()==page.key
   if page.key in ('taskbar','displays','sound','components','input','wallpaper','region','network','apps'):shot(w,page.key)
+  if page.key == 'desktop':
+   import adws_desktop_preferences as desktop_prefs
+   choice = w.desktop_mode_choice
+   assert choice.get_active_id() == desktop_prefs.mode()
+   choice.set_active_id('icons')
+   assert desktop_prefs.mode() == 'icons' and not w.dirty
+   font = w.owners['desktop'].font_size
+   original = font.get_value()
+   font.set_value(original + 1 if original < 20 else original - 1)
+   assert w.dirty == {'desktop'}
+   desktop_prefs.save_mode('mixed')
+   pump()
+   assert choice.get_active_id() == 'mixed' and font.get_value() != original
+   desktop_prefs.save_mode('workspace')
+   pump()
+   assert choice.get_active_id() == 'workspace' and w.dirty == {'desktop'}
+   font.set_value(original)
+   w.dirty.discard('desktop')
   if page.key=='apps':
    chooser=w.app_choices['x-scheme-handler/https']
    identities=[app.get_id() or app.get_commandline() for app in chooser.apps.values()]

@@ -33,7 +33,7 @@ class FeatureManifestTests(unittest.TestCase):
 
     def test_every_requested_feature_has_packages_configs_services_and_acceptance(self):
         self.assertEqual(set(features.FEATURE_MANIFEST), {'taskbar', 'preview', 'screenshot', 'clipboard',
-            'input', 'audio', 'brightness', 'notifications', 'lock', 'wallpaper', 'palette', 'file-manager'})
+            'input', 'audio', 'brightness', 'notifications', 'lock', 'wallpaper', 'palette', 'file-manager', 'animation-media'})
         for manager in features.MANAGERS:
             plan = features.feature_plan('fresh', manager, which=lambda _: None)
             self.assertEqual(len(plan['packages']), len(set(plan['packages'])))

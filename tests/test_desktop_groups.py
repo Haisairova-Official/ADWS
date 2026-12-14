@@ -1,3 +1,4 @@
+import json
 import sys
 import tempfile
 import unittest
@@ -41,6 +42,86 @@ class GroupsTests(unittest.TestCase):
     def test_malformed_geometry_rejected(self):
         row=groups.new_group('/tmp');row['x']=float('nan')
         with self.assertRaises(ValueError):groups.validate({'version':1,'groups':[row]})
+
+    def test_changing_fixed_columns_rewraps_saved_slots_and_survives_reload(self):
+        row = groups.new_group('/tmp')
+        names = list('abcdefg')
+        original = groups.grid(row, names)
+        groups.set_columns(row, 2)
+        self.assertEqual(groups.grid(row, names), dict(zip(names, [
+            [0, 0], [1, 0], [0, 1], [1, 1], [0, 2], [1, 2], [0, 3]])))
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'groups.json'
+            path.write_text(json.dumps({'version': 1, 'groups': [row]}))
+            reloaded = groups.load(path, directory)['groups'][0]
+        groups.set_columns(reloaded, 4)
+        self.assertEqual(groups.grid(reloaded, names), original)
+
+    def test_auto_mirrors_share_order_and_drag_but_not_column_count(self):
+        row = groups.new_group('/tmp')
+        groups.set_columns(row, 0)
+        names = list('abcdefg')
+        narrow, _ = groups.grid_dimensions(row, 269)
+        wide, _ = groups.grid_dimensions(row, 535)
+        self.assertEqual((narrow, wide), (3, 6))
+        self.assertEqual(groups.grid(row, names, narrow)['f'], [2, 1])
+        saved = {name: list(cell) for name, cell in row['cells'].items()}
+        self.assertEqual(groups.grid(row, names, wide)['f'], [5, 0])
+        self.assertEqual(row['cells'], saved)
+        groups.move_icon(row, 'a', 2, 1, narrow)
+        wide_cells = groups.grid(row, names, wide)
+        self.assertEqual((wide_cells['a'], wide_cells['f']), ([5, 0], [0, 0]))
+
+    def test_old_off_grid_and_duplicate_cells_are_all_reachable(self):
+        row = groups.new_group('/tmp')
+        row.update(columns=2, cells={'a': [3, 0], 'b': [1, 1], 'c': [3, 0]})
+        cells = groups.grid(row, 'abc')
+        self.assertTrue(all(0 <= col < 2 for col, _ in cells.values()))
+        self.assertEqual(len(set(map(tuple, cells.values()))), 3)
+
+    def test_drag_swaps_visible_file_when_a_hidden_file_shares_the_target(self):
+        row = groups.new_group('/tmp')
+        row['cells'] = {'.hidden': [1, 1], 'a': [0, 0], 'b': [1, 1]}
+        groups.set_columns(row, 0)
+        visible = groups.grid(row, ['a', 'b'], 3)
+        self.assertEqual(visible['b'], [1, 0])
+        groups.move_icon(row, 'a', *visible['b'], 3, visible)
+        self.assertEqual(groups.grid(row, visible, 3), {'a': [1, 0], 'b': [0, 0]})
+        self.assertEqual(row['cells']['.hidden'], [1, 1])
+
+    def test_legacy_four_column_downloads_recovers_six_full_columns(self):
+        row = groups.new_group('/tmp')
+        names = [f'entry-{i}' for i in range(126)]
+        original = {name: [i % 4, i // 4] for i, name in enumerate(names)}
+        row.update(cells=original.copy(), columns=6, cell_columns=8)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'groups.json'
+            for _ in range(2):
+                path.write_text(json.dumps({'version': 1, 'groups': [row]}))
+                row = groups.load(path, directory)['groups'][0]
+                cells = groups.grid(row, reversed(names))
+                self.assertEqual(cells, {name: [i % 6, i // 6] for i, name in enumerate(names)})
+                self.assertEqual(row['cell_columns'], 4)
+                self.assertEqual(row['cells'], original)
+
+    def test_deliberate_empty_drop_in_compact_view_survives_reload(self):
+        row = groups.new_group('/tmp')
+        row.update(columns=3, cell_columns=4, cells={'a': [0, 0], 'b': [0, 2], 'c': [3, 5]})
+        names = ['c', 'a', 'b']
+        visible = groups.grid(row, names)
+        groups.move_icon(row, 'a', 2, 4, 3, visible)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'groups.json'
+            path.write_text(json.dumps({'version': 1, 'groups': [row]}))
+            row = groups.load(path, directory)['groups'][0]
+        self.assertEqual(groups.grid(row, names), {'a': [2, 4], 'b': [1, 0], 'c': [2, 0]})
+        groups.set_columns(row, 2)
+        self.assertEqual(groups.grid(row, names), {'b': [0, 0], 'c': [1, 0], 'a': [0, 1]})
+
+    def test_sparse_rows_wider_than_recorded_count_keep_their_reading_order(self):
+        row = groups.new_group('/tmp')
+        row.update(columns=2, cell_columns=3, cells={'a': [0, 0], 'b': [6, 0], 'c': [0, 1]})
+        self.assertEqual(groups.grid(row, 'cba'), {'a': [0, 0], 'b': [1, 0], 'c': [0, 1]})
 
     def test_explicit_arrangement_preserves_grid_after_refresh(self):
         row=groups.new_group('/tmp')

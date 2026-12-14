@@ -23,7 +23,7 @@ from .selection import move_group, rectangle_hits
 from .overview import OverviewWatcher
 from .visibility import MarkerVisibility, WindowFade
 from .model import (Entry, scan_desktop, desktop_directory, launch_entry, UntrustedLauncher,
-                    atomic_save_json, arrange_grid, sort_entries, open_in_file_manager,
+                    atomic_save_json, arrange_grid, covered_grid_cells, sort_entries, open_in_file_manager,
                     reveal_in_file_manager,
                     file_manager_location)
 
@@ -308,6 +308,7 @@ def run_gui(args, cfg, directory):
     sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tools"))
     from adws_group_file_actions import launcher_display_name, rename_on_disk
     from adws_group_names import create_item as create_group_item
+    import adws_desktop_preferences as desktop_preferences
     from adws_theme import start as start_theme_watch
     start_theme_watch()
 
@@ -316,6 +317,7 @@ def run_gui(args, cfg, directory):
             super().__init__(application=application)
             self.owner = application
             self.monitor_key = key
+            self.shows_icons = application.group_manager is None
             self.monitor = monitor
             self.monitor_handler = None
             self.page = 0
@@ -343,6 +345,8 @@ def run_gui(args, cfg, directory):
             self.new_item_kind = None
             self.rename_preedit = False
             self.last_area_size = None
+            self.group_rectangles = ()
+            self.blocked_cells = set()
             self.columns = self.rows = 1
             self.layout_pending = 0
             self.scroll_accumulator = 0.0
@@ -440,25 +444,76 @@ def run_gui(args, cfg, directory):
             self.relayout()
             return False
 
+        def set_group_rectangles(self, rectangles):
+            if self.group_rectangles == rectangles:
+                return
+            self.group_rectangles = rectangles
+            if self.shows_icons and (self.calculate_blocked_cells() != self.blocked_cells or
+                                     self.toolbar != self.toolbar_rect()):
+                if not self.layout_pending:
+                    self.layout_pending = GLib.idle_add(self.delayed_layout)
+
+        def calculate_blocked_cells(self):
+            if self.owner.group_manager and self.owner.group_manager.desktop_mode == 'mixed' and self.shows_icons:
+                return covered_grid_cells(self.group_rectangles, self.columns, self.rows,
+                                          cfg.margin, cfg.cell_width, cfg.cell_height)
+            return set()
+
+        def toolbar_rect(self):
+            width = self.area.get_allocated_width()
+            y = max(0, self.area.get_allocated_height() - cfg.margin - 30)
+            length = min(242, max(0, width - 2 * cfg.margin))
+            x = cfg.margin
+            if self.owner.group_manager and self.owner.group_manager.desktop_mode == 'mixed':
+                for left, top, w, h in sorted(self.group_rectangles):
+                    if y < top + h and top < y + 30 and left < x + length and x < left + w:
+                        x = left + w
+            if x + length > width - cfg.margin:
+                return (0, 0, 0, 0)
+            return x, y, length, 30
+
+        def page_capacity(self):
+            return self.columns * self.rows - len(self.blocked_cells)
+
+        def position_key(self):
+            prefix = 'mixed:' if self.owner.group_manager and self.owner.group_manager.desktop_mode == 'mixed' else ''
+            return f"{prefix}{self.monitor_key}:{self.page}"
+
+        def saved_positions(self):
+            positions = self.owner.positions
+            # Legacy flat desktops saved connector names before stable monitor IDs.
+            connector = getattr(self, 'connector_key', self.monitor_key)
+            if self.owner.group_manager and self.owner.group_manager.desktop_mode == 'mixed':
+                for key in (self.position_key(), f"mixed:{connector}:{self.page}"):
+                    if key in positions:
+                        return positions[key]
+            return positions.get(f"{self.monitor_key}:{self.page}", positions.get(f"{connector}:{self.page}", {}))
+
         def pages(self):
-            return max(1, math.ceil((len(self.owner.entries) + (self.new_item is not None)) / (self.columns * self.rows)))
+            capacity = self.page_capacity()
+            if not self.shows_icons or not capacity:
+                return 1
+            return max(1, math.ceil((len(self.owner.entries) + (self.new_item is not None)) / capacity))
 
         def relayout(self):
             previous_rename_rect = self.rects.get(self.rename_key)
             width, height = self.area.get_allocated_width(), self.area.get_allocated_height()
             self.columns = max(1, (width - 2 * cfg.margin) // cfg.cell_width)
             self.rows = max(1, (height - 2 * cfg.margin - 38) // cfg.cell_height)
+            self.blocked_cells = self.calculate_blocked_cells()
             self.page = min(self.page, self.pages() - 1)
-            capacity = self.columns * self.rows
+            capacity = self.page_capacity()
             # Stable names determine pagination. Saved positions are per output and page.
-            entries = self.owner.entries + ([self.new_item] if self.new_item is not None else [])
+            entries = self.owner.entries if self.shows_icons else []
+            if self.new_item is not None:
+                entries = entries + [self.new_item]
             visible = entries[self.page * capacity:(self.page + 1) * capacity]
-            saved = self.owner.positions.get(f"{self.monitor_key}:{self.page}", {})
-            layout = arrange_grid([str(e.path) for e in visible], saved, self.columns, self.rows)
+            layout = arrange_grid([str(e.path) for e in visible], self.saved_positions(),
+                                  self.columns, self.rows, blocked=self.blocked_cells)
             self.rects = {key: (cfg.margin + cell[0] * cfg.cell_width,
                                 cfg.margin + cell[1] * cfg.cell_height,
                                 cfg.cell_width, cfg.cell_height) for key, cell in layout.items()}
-            self.toolbar = (cfg.margin, max(0, height - cfg.margin - 30), min(242, max(0, width - 2 * cfg.margin)), 30)
+            self.toolbar = self.toolbar_rect()
             self.selection.intersection_update([str(entry.path) for entry in entries])
             if self.rename_key is not None:
                 if self.rename_key not in self.rects:
@@ -572,11 +627,13 @@ def run_gui(args, cfg, directory):
                 self.text(cr, entry.name, x + 5, y + cfg.icon_size + 14, width - 10)
 
         def draw_contents(self, cr):
-            if self.owner.group_manager:
+            if not self.shows_icons:
                 return
             for key, rect in self.rects.items():
                 self.draw_icon(cr, key, rect)
             x, y, width, height = self.toolbar
+            if not width:
+                return
             self.rounded(cr, x, y, width, height, 9)
             cr.set_source_rgba(.08, .10, .14, .65)
             cr.fill()
@@ -609,10 +666,21 @@ def run_gui(args, cfg, directory):
             cr.set_source_rgba(0, 0, 0, 0)
             cr.paint()
             cr.set_operator(cairo.OPERATOR_OVER)
+            if not self.shows_icons:
+                return True
             if self.owner.overview_active and cfg.overview_blur:
                 cr.set_source_surface(self.blurred_surface(), 0, 0)
                 cr.paint()
                 return True
+            # Exclude the cards even while a drag preview follows the pointer
+            # or a group move is waiting for the next grid layout.
+            if self.group_rectangles:
+                region = cairo.Region(cairo.RectangleInt(0, 0, self.area.get_allocated_width(),
+                                                         self.area.get_allocated_height()))
+                for rectangle in self.group_rectangles:
+                    region.subtract(cairo.RectangleInt(*rectangle))
+                Gdk.cairo_region(cr, region)
+                cr.clip()
             self.draw_contents(cr)
             if self.marquee:
                 x, y, w, h = self.marquee
@@ -647,7 +715,8 @@ def run_gui(args, cfg, directory):
             if self.rename_input is not None:
                 # Editing shortcuts belong to the entry, never the desktop selection.
                 return False
-            if self.owner.group_manager:
+            group_layer = getattr(self, 'desktop_groups', None)
+            if not self.shows_icons or (group_layer and focus is not None and focus.is_ancestor(group_layer.fixed)):
                 return False
             if self.owner.overview_active or self.owner.hidden:
                 return False
@@ -682,7 +751,7 @@ def run_gui(args, cfg, directory):
                 return True
             if self.owner.overview_active:
                 return False
-            if self.owner.group_manager or self.owner.hidden:
+            if not self.shows_icons or self.owner.hidden:
                 if event.button == 3:
                     self.popup(event, None)
                     return True
@@ -740,7 +809,7 @@ def run_gui(args, cfg, directory):
             return True
 
         def button_release(self, _widget, event):
-            if self.owner.group_manager or event.button != 1:
+            if not self.shows_icons or event.button != 1:
                 return False
             had_press = self.press is not None
             if self.dragging and self.press_key and self.press:
@@ -778,8 +847,10 @@ def run_gui(args, cfg, directory):
             layout = {k: (int((r[0]-cfg.margin)//cfg.cell_width), int((r[1]-cfg.margin)//cfg.cell_height))
                       for k,r in self.rects.items()}
             moved = move_group(layout, self.selection, dx, dy, self.columns, self.rows)
-            if moved != layout:
-                self.owner.positions[f"{self.monitor_key}:{self.page}"] = {k:list(v) for k,v in moved.items()}
+            if moved != layout and not self.blocked_cells.intersection(moved.values()):
+                positions = dict(self.saved_positions())
+                positions.update({key: list(cell) for key, cell in moved.items()})
+                self.owner.positions[self.position_key()] = positions
                 self.owner.save_state()
                 self.relayout()
 
@@ -796,7 +867,7 @@ def run_gui(args, cfg, directory):
 
         def motion(self, _widget, event):
             LOG.log(TRACE, _tr('鼠标移动：x=%.1f y=%.1f'), event.x, event.y)
-            if self.owner.group_manager or self.owner.overview_active or self.owner.hidden:
+            if not self.shows_icons or self.owner.overview_active or self.owner.hidden:
                 return False
             self.hover = self.hit(event.x, event.y)
             if self.press:
@@ -817,7 +888,7 @@ def run_gui(args, cfg, directory):
             return False
 
         def tooltip(self, _widget, x, y, keyboard, tooltip):
-            if self.owner.group_manager or self.owner.hidden or self.owner.overview_active or self.new_item is not None:
+            if not self.shows_icons or self.owner.hidden or self.owner.overview_active or self.new_item is not None:
                 return False
             if keyboard or self.dragging or self.marquee:
                 return False
@@ -941,6 +1012,25 @@ def run_gui(args, cfg, directory):
             if self.launch_dialog:
                 self.launch_dialog.connect('destroy', lambda *_: setattr(self, 'launch_dialog', None))
 
+        def set_desktop_mode(self, mode):
+            if mode == self.owner.group_manager.desktop_mode:
+                return
+            try:
+                desktop_preferences.save_mode(mode)
+            except OSError as error:
+                self.show_error(_tr('桌面模式'), str(error))
+                return
+            self.owner.group_manager.apply_preferences()
+
+        def reset_icon_interaction(self):
+            if self.menu:
+                self.menu.popdown()
+            self.cancel_rename()
+            self.hover = self.press = self.press_key = self.marquee = self.drag_point = None
+            self.dragging = False
+            self.selection.clear()
+            self.selection_anchor = None
+
         def make_menu(self, key):
             menu = Gtk.Menu()
             def item(parent, label, callback=None, icon=None):
@@ -974,23 +1064,32 @@ def run_gui(args, cfg, directory):
             def exit_action():
                 exit_item = item(menu, _tr('退出桌面环境'), self.confirm_exit)
                 exit_item.get_style_context().add_class('desktop-exit')
-            if self.owner.group_manager:
-                item(menu, _tr('创建图标组'), lambda: self.owner.group_manager.edit(self), 'folder-new-symbolic')
+            manager = self.owner.group_manager
+            if manager and not key:
+                if manager.desktop_mode != 'icons':
+                    item(menu, _tr('创建图标组'), lambda: manager.edit(self), 'folder-new-symbolic')
                 item(menu, _tr('桌面小组件…'), lambda: open_adws_config('desktop-widgets'), 'view-grid-symbolic')
                 separator(menu)
-                check(menu, _tr('显示图标组'), not self.owner.hidden, self.owner.set_icons_visible)
+                visibility = {'workspace': '显示图标组', 'icons': '显示桌面图标', 'mixed': '显示桌面图标和图标组'}
+                check(menu, _tr(visibility[manager.desktop_mode]), not self.owner.hidden, self.owner.set_icons_visible)
                 check(menu, _tr('显示桌面小组件'), not self.owner.widgets_hidden, self.owner.widget_manager.set_visible)
+                radio(submenu(_tr('桌面模式')),
+                      [(value, _tr(desktop_preferences.MODE_LABELS[value])) for value in desktop_preferences.MODES],
+                      manager.desktop_mode, self.set_desktop_mode)
                 separator(menu)
                 item(menu, _tr('壁纸'), lambda: open_adws_config('wallpaper'), 'preferences-desktop-wallpaper-symbolic')
-                item(menu, _tr('默认显示器…'), lambda: self.owner.group_manager.choose_default(self), 'video-display-symbolic')
-                item(menu, _tr('ADWS设置'), lambda: open_adws_config(''), 'preferences-system-symbolic')
+                item(menu, _tr('默认显示器…'), lambda: manager.choose_default(self), 'video-display-symbolic')
+                if not self.shows_icons or self.owner.hidden:
+                    item(menu, _tr('ADWS设置'), lambda: open_adws_config(''), 'preferences-system-symbolic')
+                    separator(menu)
+                    exit_action()
+                    return menu
                 separator(menu)
-                exit_action()
-                return menu
-            item(menu, _tr('桌面小组件…'), lambda: open_adws_config('desktop-widgets'), 'view-grid-symbolic')
-            check(menu, _tr('显示桌面图标'), not self.owner.hidden, self.owner.set_icons_visible)
-            check(menu, _tr('显示桌面小组件'), not self.owner.widgets_hidden, lambda show: self.owner.widget_manager.set_visible(show))
-            separator(menu)
+            elif not manager:
+                item(menu, _tr('桌面小组件…'), lambda: open_adws_config('desktop-widgets'), 'view-grid-symbolic')
+                check(menu, _tr('显示桌面图标'), not self.owner.hidden, self.owner.set_icons_visible)
+                check(menu, _tr('显示桌面小组件'), not self.owner.widgets_hidden, lambda show: self.owner.widget_manager.set_visible(show))
+                separator(menu)
             if self.owner.hidden:
                 item(menu, _tr('打开终端'), self.owner.open_terminal)
                 item(menu, _tr('打开桌面文件夹'), self.owner.open_directory)
@@ -1001,6 +1100,7 @@ def run_gui(args, cfg, directory):
                 return menu
             if not key:
                 new_menu = submenu(_tr('新建'))
+                new_menu.get_attach_widget().set_sensitive(bool(self.page_capacity()))
                 item(new_menu, _tr('文件夹'), lambda: self.create_item("folder", "folder"))
                 item(new_menu, _tr('文本文档'), lambda: self.create_item("text", "text.txt"))
                 item(new_menu, _tr('Markdown 文档'), lambda: self.create_item("markdown", "markdown.md"))
@@ -1287,6 +1387,8 @@ def run_gui(args, cfg, directory):
 
         @logged_action(_tr('新建项目'))
         def create_item(self, kind, default):
+            if not self.page_capacity():
+                return
             if self.owner.hidden or self.owner.overview_active:
                 return
             self.cancel_rename()
@@ -1302,9 +1404,9 @@ def run_gui(args, cfg, directory):
         def finish_file_change(self, target):
             self.owner.refresh()
             key = str(target)
-            if key in self.owner.by_path and key not in self.rects:
+            if self.page_capacity() and key in self.owner.by_path and key not in self.rects:
                 index = next(i for i, entry in enumerate(self.owner.entries) if str(entry.path) == key)
-                self.page = index // (self.columns * self.rows)
+                self.page = index // self.page_capacity()
                 self.relayout()
             if key in self.owner.by_path and key in self.rects:
                 self.selection = {key}
@@ -1541,6 +1643,7 @@ def run_gui(args, cfg, directory):
             self.overview_active = False
             self.overview_events = []
             self.overview_watcher = None
+            self.greeter_layout_watch = None
             self.taskbar_watcher = None
             self.started = False
             self.widget_manager = None
@@ -1623,7 +1726,7 @@ def run_gui(args, cfg, directory):
             if self.groups_enabled:
                 from adws_desktop_groups import Manager as GroupManager
                 self.group_manager = GroupManager(self, self.state_file.with_name('desktop-groups.json'), directory, self.positions)
-            self.refresh()
+            self.refresh_icons()
             self.rebuild_monitors()
             display = Gdk.Display.get_default()
             display.connect("monitor-added", self.monitor_changed)
@@ -1631,7 +1734,12 @@ def run_gui(args, cfg, directory):
             Gtk.IconTheme.get_default().connect("changed", self.theme_changed)
             self.watch_directory()
             if not args.preview:
-                self.overview_watcher = OverviewWatcher(self.overview_changed).start()
+                from adws_display import detect_session
+                if detect_session() == 'niri':
+                    from adws_sddm_reminder import LayoutWatch
+                    self.greeter_layout_watch = LayoutWatch(Gdk.Screen.get_default())
+                self.overview_watcher = OverviewWatcher(self.overview_changed,
+                    self.greeter_layout_watch.changed if self.greeter_layout_watch else None).start()
             if args.smoke_test:
                 GLib.timeout_add(int(args.smoke_test * 1000), self.finish_test)
             LOG.info(_tr('桌面图标层运行中：%s，%d 项，%d 个显示器'), directory, len(self.entries), len(self.views))
@@ -1662,20 +1770,27 @@ def run_gui(args, cfg, directory):
                 if hasattr(view,'desktop_widgets'): view.desktop_widgets.theme()
 
         def refresh(self):
+            if self.group_manager:
+                self.group_manager.refresh()
+            return self.refresh_icons()
+
+        def refresh_icons(self):
             LOG.debug(_tr('刷新桌面文件列表'))
             if self.refresh_pending:
                 GLib.source_remove(self.refresh_pending)
                 self.refresh_pending = 0
             try:
-                self.entries = [] if self.group_manager else sort_entries(scan_desktop(directory, cfg.show_hidden), cfg.sort_by, cfg.sort_descending, cfg.folders_first)
+                if self.group_manager is None or self.group_manager.desktop_mode != 'workspace':
+                    self.entries = sort_entries(scan_desktop(directory, cfg.show_hidden), cfg.sort_by, cfg.sort_descending, cfg.folders_first)
+                    self.scan_count += 1
+                else:
+                    self.entries = []
                 self.status = None
-                self.scan_count += 1
             except OSError as exc:
                 self.status = str(exc)
                 LOG.warning(_tr('无法读取桌面: %s'), exc)
                 self.entries = []
             self.by_path = {str(e.path): e for e in self.entries}
-            if self.group_manager: self.group_manager.refresh()
             for view in self.views:
                 view.icons.clear()
                 view.relayout()
@@ -1688,7 +1803,7 @@ def run_gui(args, cfg, directory):
 
         def refresh_and_watch(self):
             self.refresh_pending = 0
-            self.refresh()
+            self.refresh_icons()
             self.watch_directory()
             return False
 
@@ -1696,7 +1811,7 @@ def run_gui(args, cfg, directory):
             for watcher in self.watchers:
                 watcher.cancel()
             self.watchers.clear()
-            if self.group_manager:
+            if self.group_manager and self.group_manager.desktop_mode == 'workspace':
                 return
             for path in (directory, directory.parent):
                 if not path.is_dir():
@@ -1714,6 +1829,24 @@ def run_gui(args, cfg, directory):
         def parent_changed(self, watcher, file, other_file, event):
             if any(f is not None and f.get_path() == str(directory) for f in (file, other_file)):
                 self.changed(watcher, file, other_file, event)
+
+        def update_icon_output(self, mode_changed=False):
+            if not self.group_manager:
+                return
+            primary = desktop_preferences.choose(self.views, Gdk.Display.get_default().get_primary_monitor(),
+                                                self.group_manager.data)
+            for view in self.views:
+                visible = self.group_manager.desktop_mode != 'workspace' and view is primary
+                if mode_changed or view.shows_icons != visible:
+                    view.shows_icons = visible
+                    view.reset_icon_interaction()
+                    view.relayout()
+
+        def desktop_preferences_changed(self, mode_changed):
+            self.update_icon_output(mode_changed)
+            if mode_changed:
+                self.refresh_icons()
+                self.watch_directory()
 
         def monitor_changed(self, *_):
             if not self.monitors_pending:
@@ -1767,6 +1900,7 @@ def run_gui(args, cfg, directory):
                     if row['monitor'] in identities:
                         row['monitor'] = identities[row['monitor']]['monitor_id']
                 self.group_manager.save()
+                self.update_icon_output()
                 from adws_desktop_groups import Layer as GroupLayer
                 for view in self.views: view.desktop_groups = GroupLayer(self.group_manager, view)
             if self.widget_manager:
@@ -1792,7 +1926,17 @@ def run_gui(args, cfg, directory):
 
         @logged_action(_tr('重新排列'))
         def rearrange(self):
-            self.positions.clear()
+            # Sorting is shared, but manually arranged mixed/flat positions are independent.
+            if self.group_manager:
+                mixed = self.group_manager.desktop_mode == 'mixed'
+                for key in list(self.positions):
+                    if key.startswith('mixed:') == mixed:
+                        del self.positions[key]
+                if mixed:
+                    # Explicit mixed sorting should not fall back to the flat desktop layout.
+                    self.positions.update({'mixed:' + key: {} for key in self.positions})
+            else:
+                self.positions.clear()
             self.refresh()
             self.save_state()
 
@@ -1926,6 +2070,7 @@ def run_gui(args, cfg, directory):
 
         def diagnostics(self):
             return {"namespace": "niri-desktop-layer", "desktop": str(directory),
+                    "desktop_mode": self.group_manager.desktop_mode if self.group_manager else "icons",
                     "entries": len(self.entries), "directory_scans": self.scan_count,
                     "elapsed_seconds": round(time.monotonic() - self.started_at, 2),
                     "sort": {"by": cfg.sort_by, "descending": cfg.sort_descending, "folders_first": cfg.folders_first},
@@ -1936,6 +2081,7 @@ def run_gui(args, cfg, directory):
                                  "exclusive_zone": GtkLayerShell.get_exclusive_zone(v) if not args.preview else None,
                                  "keyboard": ("none" if GtkLayerShell.get_keyboard_mode(v) == GtkLayerShell.KeyboardMode.NONE else "on-demand") if not args.preview else None,
                                  "visible_icons": len(v.rects), "pages": v.pages(),
+                                 "visible_groups": len(v.desktop_groups.cards) if hasattr(v, "desktop_groups") and v.desktop_groups.fixed.get_visible() else 0,
                                  "selected": len(v.selection),
                                  "input_rectangles": [] if self.overview_active else [[0, 0, v.area.get_allocated_width(), v.area.get_allocated_height()]]}
                                 for v in self.views]}
@@ -1948,6 +2094,8 @@ def run_gui(args, cfg, directory):
                 self.taskbar_watcher.close()
             if self.overview_watcher:
                 self.overview_watcher.close()
+            if self.greeter_layout_watch:
+                self.greeter_layout_watch.close()
             if args.diagnostics:
                 atomic_save_json(args.diagnostics, self.diagnostics())
             if args.snapshot and self.views:

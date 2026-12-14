@@ -1,8 +1,13 @@
-"""Shared ADWS desktop output preference (independent of menu placement)."""
+"""Desktop preferences shared by the settings window and desktop surfaces."""
+import fcntl
 import json
 import os
 from pathlib import Path
 import tempfile
+
+
+MODE_LABELS = {'workspace': '工作区模式', 'icons': '图标模式', 'mixed': '混合模式'}
+MODES = tuple(MODE_LABELS)
 
 
 def path():
@@ -12,7 +17,9 @@ def path():
 def load():
     try:
         value = json.loads(path().read_text())
-        if isinstance(value, dict) and isinstance(value.get('default_monitor'), str):
+        if isinstance(value, dict):
+            if not isinstance(value.get('default_monitor'), str):
+                value['default_monitor'] = 'primary'
             return value
     except (OSError, ValueError):
         pass
@@ -22,9 +29,7 @@ def load():
 def save(monitor, connector='', label=''):
     if not isinstance(monitor, str) or not monitor:
         raise ValueError('Invalid default monitor')
-    value = load()
-    value.update(default_monitor=monitor, connector=connector, label=label)
-    _write(value)
+    _update(default_monitor=monitor, connector=connector, label=label)
 
 
 def widgets_visible():
@@ -32,9 +37,28 @@ def widgets_visible():
 
 
 def save_widgets_visibility(visible):
-    value = load()
-    value['widgets_visible'] = bool(visible)
-    _write(value)
+    _update(widgets_visible=bool(visible))
+
+
+def mode(preference=None):
+    value = (load() if preference is None else preference).get('mode')
+    return value if value in MODES else 'workspace'
+
+
+def save_mode(value):
+    if value not in MODES:
+        raise ValueError(f'Unknown desktop mode: {value!r}')
+    _update(mode=value)
+
+
+def _update(**fields):
+    destination = path()
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with destination.with_suffix('.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        value = load()
+        value.update(fields)
+        _write(value)
 
 
 def _write(value):

@@ -34,22 +34,33 @@ def mode_string(width, height, refresh):
     return f'{int(width)}x{int(height)}@{float(refresh):.3f}'
 
 
+def niri_outputs(raw, *, include_disabled=False):
+    from adws_monitor_identity import assign
+    result = []
+    for name, output in raw.items():
+        row = {key: output.get(key) for key in ('make', 'model', 'serial')}
+        row.update(name=name, description=' '.join(str(row[key] or '') for key in ('make', 'model')).strip())
+        modes = [mode_string(m['width'], m['height'], m['refresh_rate'] / 1000) for m in output['modes']]
+        index = output.get('current_mode')
+        logical = output.get('logical')
+        if include_disabled and (index is None) != (logical is None):
+            raise ValueError('显示器状态正在变化，请刷新后重试。')
+        if index is not None and logical:
+            transform = logical['transform'].casefold().lstrip('_').replace('_', '-')
+            transform = re.sub(r'^flipped(90|180|270)$', r'flipped-\1', transform)
+            row.update(modes=modes, mode=modes[index], scale=logical['scale'], x=logical['x'],
+                       y=logical['y'], transform=TRANSFORMS.index(transform))
+            row['logical_geometry'] = [row['mode'], row['scale'], row['transform'],
+                                       logical.get('width'), logical.get('height')]
+        result.append(row)
+    # Include connected disabled monitors in identity disambiguation.
+    monitors = assign(result)
+    return monitors if include_disabled else [row for row in monitors if 'mode' in row]
+
+
 def outputs(session):
     if session == 'niri':
-        raw = json.loads(run(['niri', 'msg', '--json', 'outputs']))
-        result = []
-        for name, output in raw.items():
-            modes = [mode_string(m['width'], m['height'], m['refresh_rate'] / 1000) for m in output['modes']]
-            index = output.get('current_mode')
-            logical = output.get('logical') or {}
-            if index is None or not logical:
-                continue  # Never offer an unsafe enable/disable action on this screen.
-            result.append(dict(name=name, make=output.get('make'), model=output.get('model'), serial=output.get('serial'), description=' '.join((output.get('make', ''), output.get('model', ''))).strip(), modes=modes, mode=modes[index], scale=logical['scale'], x=logical['x'], y=logical['y'], transform=TRANSFORMS.index(logical['transform'].casefold().replace('flipped90', 'flipped-90').replace('flipped180', 'flipped-180').replace('flipped270', 'flipped-270').lstrip('_').replace('_', '-'))))
-        for monitor in result:
-            geometry = raw[monitor['name']]['logical']
-            monitor['logical_geometry'] = [monitor['mode'], monitor['scale'], monitor['transform'], geometry.get('width'), geometry.get('height')]
-        from adws_monitor_identity import assign
-        return assign(result)
+        return niri_outputs(json.loads(run(['niri', 'msg', '--json', 'outputs'])))
     if session == 'hyprland':
         raw = json.loads(run(['hyprctl', '-j', 'monitors']))
         result = []

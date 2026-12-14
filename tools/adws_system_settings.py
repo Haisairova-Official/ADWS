@@ -21,7 +21,7 @@ class Page:
 
 PAGES = (
     Page('home', '概览', '从常用设置开始，打造你的工作空间。', 'preferences-system-symbolic', '概览', 'overview home 常用 首页'),
-    Page('desktop', '桌面与文字', '调整桌面图标、字体与网格。', 'video-display-symbolic', '工作空间', 'desktop appearance font icons 外观 字体 图标 网格'),
+    Page('desktop', '桌面与文字', '选择桌面模式，调整图标、字体与网格。', 'video-display-symbolic', '工作空间', 'desktop mode workspace icons mixed appearance font groups 桌面模式 工作区模式 图标模式 混合模式 图标组 外观 字体 图标 网格'),
     Page('taskbar', '任务栏外观', '位置、分体、材质、配色与动效。', 'view-grid-symbolic', '工作空间', 'taskbar panel color animation radius split 颜色 动效 圆角 尖角 高度'),
     Page('waybar', 'Waybar 配置', '管理独立 Waybar 的尺寸、间距与组件排列。', 'view-top-bar-symbolic', '工作空间', 'waybar top panel 顶部栏 配置'),
     Page('plugins', '插件管理', '安装、更新和卸载桌面与任务栏共用的模组包。', 'application-x-addon-symbolic', '工作空间', 'plugins packages install update uninstall 模组 安装 更新 卸载'),
@@ -29,10 +29,10 @@ PAGES = (
     Page('layout', '任务栏插件配置', '添加任务栏组件，调整排列和组件设置。', 'application-x-addon-symbolic', '工作空间', 'layout plugin component clock lyrics 布局 插件 组件 时钟 歌词'),
     Page('start', '开始菜单', '启动器、按钮图样、菜单主题与键位。', 'view-app-grid-symbolic', '工作空间', 'start launcher keyboard rofi fuzzel 开始 启动器 快捷键'),
     Page('wallpaper', '壁纸', '选择图片与壁纸管理工具。', 'preferences-desktop-wallpaper-symbolic', '个性化', 'wallpaper background awww swww swaybg 壁纸 背景'),
-    Page('sddm', 'SDDM 接管', '查看登录管理器，设置登录界面的主题。', 'preferences-desktop-display-symbolic', '个性化', 'sddm login manager greeter theme 登录 接管 欢迎界面 登录屏幕 主题'),
+    Page('sddm', 'SDDM 接管', '设置登录主题、Wayland 和登录界面的显示器布局。', 'preferences-desktop-display-symbolic', '个性化', 'sddm login manager greeter theme wayland x11 niri display sync 登录 接管 欢迎界面 登录屏幕 主题 显示器 布局 同步'),
     Page('sidebar', '侧边栏', '信息、小工具与天气。', 'view-list-symbolic', '工作空间', 'sidebar widgets weather 侧边栏 小工具 天气'),
     Page('apps', '默认应用', '选择打开网页、文件夹与文本的应用。', 'application-x-executable-symbolic', '个性化', 'default browser files editor 默认 浏览器 文件管理器 编辑器'),
-    Page('components', '会话与组件', '管理桌面、任务栏的运行与登录自启。', 'system-run-symbolic', '系统', 'session services autostart restart 组件 自启 重启 会话'),
+    Page('components', '会话与组件', '管理桌面、任务栏、登录自启与 Niri 开屏动画。', 'system-run-symbolic', '系统', 'session services autostart restart niri startup animation reveal 组件 自启 重启 会话 开屏 动画'),
     Page('updates', '更新与配置', '检查更新、导入导出配置或重新运行向导。', 'software-update-available-symbolic', '系统', 'update beta import export setup 更新 导入 导出 向导'),
     Page('about', '关于 ADWS', '查看版本、贡献者与开源许可。', 'help-about-symbolic', '系统', 'about adws version contributors credits license gpl 关于 版本 作者 贡献者 开源 许可证 许可 协议 致谢'),
 )
@@ -364,9 +364,15 @@ class SystemSettingsWindow(Gtk.Window):
             self.group_sections(widget, key)
             if key == 'components':
                 from adws_session_apps import SessionApps
+                from adws_session_reveal_page import build_card
+                widget.pack_start(build_card(self), False, False, 0)
                 widget.pack_start(SessionApps(self), False, False, 0)
             if key == 'desktop':
                 self.track(widget, 'desktop')
+                # Mode changes take effect immediately, independently of pending font edits.
+                mode_section = self.build_desktop_mode()
+                widget.pack_start(mode_section, False, False, 0)
+                widget.reorder_child(mode_section, 0)
             return self.scroll(widget)
         if key in ('taskbar', 'layout', 'start'):
             owner = self.owner('taskbar')
@@ -408,6 +414,55 @@ class SystemSettingsWindow(Gtk.Window):
         if key == 'wallpaper':
             return self.scroll(self.build_wallpaper())
         raise ValueError(key)
+
+    def build_desktop_mode(self):
+        import adws_desktop_preferences as preferences
+        section = card('桌面模式')
+        choice = self.desktop_mode_choice = Gtk.ComboBoxText()
+        choice.get_accessible().set_name(tr('桌面模式'))
+        for key, caption in preferences.MODE_LABELS.items():
+            choice.append(key, tr(caption))
+        section.pack_start(choice, False, False, 0)
+        summary = label('', 'dim-label')
+        section.pack_start(summary, False, False, 0)
+        descriptions = {'workspace': '在桌面上显示文件夹图标组。',
+                        'icons': '将桌面文件夹中的文件和文件夹直接显示为图标。',
+                        'mixed': '同时显示图标组和桌面文件夹中的图标。'}
+
+        def sync(*_):
+            selected = preferences.mode()
+            if choice.get_active_id() != selected:
+                with choice.handler_block(change_handler):
+                    choice.set_active_id(selected)
+            summary.set_text(tr(descriptions[selected]))
+
+        def change(combo):
+            selected = combo.get_active_id()
+            if selected in preferences.MODES and selected != preferences.mode():
+                try:
+                    preferences.save_mode(selected)
+                except (OSError, ValueError) as error:
+                    self.error(error)
+            sync()
+
+        def changed(_monitor, file, other, _event):
+            if any(f and f.equal(target) for f in (file, other)):
+                sync()
+
+        change_handler = choice.connect('changed', change)
+        location = preferences.path()
+        target = Gio.File.new_for_path(str(location))
+        try:
+            location.parent.mkdir(parents=True, exist_ok=True)
+            # Writers atomically replace desktop.json. Watch its directory across renames.
+            observer = target.get_parent().monitor_directory(Gio.FileMonitorFlags.WATCH_MOVES, None)
+        except (OSError, GLib.Error):
+            section.connect('map', sync)
+        else:
+            observer.connect('changed', changed)
+            section.connect('destroy', lambda *_: observer.cancel())
+        sync()
+        return section
 
     def prepare_dynamic_row(self, child):
         if self.closed or child.get_parent() is None:

@@ -11,6 +11,9 @@ import re
 REQUIRED = (
     'build-info.json', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'CHANGELOG.md',
     'tools/adws_about_page.py', 'tools/adws_about_markdown.py', 'tools/adws_sddm_page.py', 'tools/adws_sddm.py',
+    'tools/adws_sddm_display.py', 'tools/adws_sddm_reminder.py', 'tools/adws_session_reveal.py',
+    'tools/adws_session_reveal_page.py', 'tools/adws_session_fade.py',
+    'tools/adws_reveal_library.py', 'tools/adws_session_media.py',
     'tools/adws_login_manager.py',
     'install.sh', 'adws', 'scripts/adws-install.sh', 'scripts/adws-install-session.sh', 'scripts/adws-i18n.sh',
     'scripts/adws-bootstrap.sh', 'scripts/package-bootstrap.py', 'tools/adws_bootstrap.py', 'tools/adws_download.py',

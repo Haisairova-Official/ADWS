@@ -103,19 +103,31 @@ def _change(action, theme, snapshot):
         raise ValueError(snapshot['conflict'] or tr('当前登录配置不支持此操作，请刷新后重试。'))
     if action == 'apply' and theme not in snapshot['themes']:
         raise ValueError(tr('请选择已安装的 SDDM 主题。'))
-    command = ['/usr/bin/python3', '-I', str(Path(__file__).resolve()), '--change']
+    request = {'action': action, 'theme': theme, 'revision': snapshot['revision']}
+    return authorized_change(Path(__file__), request)
+
+
+def localized_error(message):
+    from adws_i18n import tr
+    # Preserve filenames or diagnostics following a translated message prefix.
+    prefix, separator, detail = message.partition('：')
+    return tr(prefix + separator) + detail
+
+
+def authorized_change(helper, request):
+    from adws_i18n import tr
+    command = ['/usr/bin/python3', '-I', str(helper.resolve()), '--change']
     if os.geteuid() != 0:
         if not Path('/usr/bin/pkexec').is_file():
             raise RuntimeError(tr('未安装 pkexec，请安装 polkit 并启用系统认证代理。'))
         command[:0] = ['/usr/bin/pkexec', '--disable-internal-agent']
-    request = {'action': action, 'theme': theme, 'revision': snapshot['revision']}
     reply = subprocess.run(command, input=json.dumps(request), text=True, capture_output=True)
     if reply.returncode == 126:
         raise AuthorizationCancelled(tr('已取消授权。'))
     if reply.returncode == 127:
         raise RuntimeError(tr('未取得管理员授权，请检查系统认证代理。'))
     if reply.returncode:
-        raise RuntimeError(tr(reply.stderr.strip() or 'SDDM 主题设置失败。'))
+        raise RuntimeError(localized_error(reply.stderr.strip() or 'SDDM 设置失败。'))
     return json.loads(reply.stdout)
 
 

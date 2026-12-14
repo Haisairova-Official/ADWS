@@ -37,8 +37,9 @@ class OverviewWatcher:
     overview event resets the retry allowance.
     """
 
-    def __init__(self, callback: Callable[[bool], None]):
+    def __init__(self, callback: Callable[[bool], None], config_loaded=None):
         self.callback = callback
+        self.config_loaded = config_loaded
         self._socket = None
         self._watch = 0
         self._retry_source = 0
@@ -170,6 +171,9 @@ class OverviewWatcher:
                 continue
             if "Err" in event:
                 raise ValueError(_tr('Niri 拒绝 EventStream 请求'))
+            config = event.get("ConfigLoaded")
+            if self.config_loaded and isinstance(config, dict) and config.get("failed") is False:
+                self.config_loaded()
             state = event.get("OverviewOpenedOrClosed")
             if isinstance(state, dict) and type(state.get("is_open")) is bool:
                 self._retry_index = 0

@@ -96,6 +96,17 @@ class OverviewTests(unittest.TestCase):
         self.assertEqual(self.watcher._buffer, b"")
         self.assertFalse(self.watcher._pending)
 
+    def test_only_successful_config_reload_schedules_layout_check(self):
+        self.watcher.config_loaded = Mock()
+        peer = self.start_with_pipe()
+        peer.feed(b'{"ConfigLoaded":{"failed":true}}\n{"ConfigLoaded":{}}\n')
+        self.drain()
+        self.watcher.config_loaded.assert_not_called()
+        peer.feed(b'{"ConfigLoaded":{"failed":false}}\n')
+        self.drain()
+        self.watcher.config_loaded.assert_called_once_with()
+        self.callback.assert_not_called()
+
     def test_only_boolean_overview_events_and_changes_are_delivered(self):
         self.start_with_pipe()
         self.watcher._feed(

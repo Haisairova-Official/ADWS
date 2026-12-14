@@ -18,6 +18,7 @@ from desktop_layer.model import (
     EntryLaunchError,
     UntrustedLauncher,
     arrange_grid,
+    covered_grid_cells,
     atomic_save_json,
     desktop_directory,
     launch_entry,
@@ -211,6 +212,20 @@ class GridTests(unittest.TestCase):
 
     def test_saved_cells_reserved_before_automatic_placement(self):
         self.assertEqual(arrange_grid(["a", "b"], {"b": [0, 0]}, 2, 2), {"a": (0, 1), "b": (0, 0)})
+
+    def test_group_obstacles_respect_edges_and_leave_saved_positions_intact(self):
+        saved = {"a": [0, 0], "b": [2, 0]}
+        # The first card ends exactly at a cell boundary. The second crosses one.
+        cards = [(8, 8, 24, 32), (31, 50, 2, 1), (-80, 8, 24, 32)]
+        blocked = covered_grid_cells(cards, 3, 2, 8, 24, 32)
+        self.assertEqual(blocked, {(0, 0), (0, 1), (1, 1)})
+        self.assertEqual(arrange_grid(["a", "b", "c", "d"], saved, 3, 2, blocked),
+                         {"a": (1, 0), "b": (2, 0), "c": (2, 1)})
+        self.assertEqual(arrange_grid(["a", "b"], saved, 3, 2),
+                         {"a": (0, 0), "b": (2, 0)})
+        full = covered_grid_cells([(0, 0, 200, 200)], 3, 2, 8, 24, 32)
+        self.assertEqual(len(full), 6)
+        self.assertEqual(arrange_grid(["a", "b"], saved, 3, 2, full), {})
 
     def test_collisions_invalid_cells_and_removed_keys(self):
         keys = ["a", "b", "c", "d", "e", "f", "g"]
